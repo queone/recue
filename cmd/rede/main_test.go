@@ -959,7 +959,8 @@ func TestLogSumsEventsCallsNotesAndSpend(t *testing.T) {
 	w.fails(nil, "event", "gavel", "v1.3.0")
 	got := w.ok(nil, "log")
 	want := "events          3\ncalls           4 (1 of unknown cost)\ncalls refused   0\nnotes written   1\n" +
-		"notes dropped   1\nnotes open      0\nclosed useful   0\nclosed wrong    1\nspend           $1.00\n"
+		"notes dropped   1\nnotes open      0\nclosed useful   0\nclosed wrong    1\nspend           $1.00\n" +
+		"tracked sessions: 0 (Claude Code: 0, Codex: 0)\n"
 	if got != want {
 		t.Errorf("log\n%s\nwant\n%s", got, want)
 	}

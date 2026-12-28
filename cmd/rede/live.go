@@ -730,6 +730,14 @@ func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool
 	return d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && ok && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && alive(c) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
 }
 
+func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
+	counts := make(map[string]int)
+	for _, c := range clients {
+		counts[c.Client]++
+	}
+	fmt.Fprintf(w, "tracked sessions: %d (Claude Code: %d, Codex: %d)\n", len(clients), counts["claude"], counts["codex"])
+}
+
 func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 	p, e := liveSetup()
 	if e != nil && cmd == "hook" && len(pos) == 1 && (pos[0] == "claude" || pos[0] == "codex") {
@@ -815,12 +823,14 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		})
 	case "log":
 		if _, e = os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
+			printTrackedSessions(stdout, nil)
 			return nil
 		}
 		d, e := p.disk.Read()
 		if e != nil {
 			return e
 		}
+		printTrackedSessions(stdout, d.Clients)
 		fmt.Fprintf(stdout, "watcher: %d compass chunks, %d trail versions\n", len(d.Compass), len(d.Trail))
 		fmt.Fprintf(stdout, "latest catch-up: %s\n", d.Catchup.Round(time.Millisecond))
 		if gap := p.disk.Paused(); gap != "" {

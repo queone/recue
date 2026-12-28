@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.5.0 | Show tracked sessions by client in rede log |
 | 0.4.1 | Update gavel to v0.90.0 |
 | 0.4.0 | AC6: install watcher hooks and offer whole-directory access |
 | 0.3.0 | Replay past plans and watch live sessions for goals that affect a plan (AC4 AC5) |

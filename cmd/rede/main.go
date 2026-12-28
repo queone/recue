@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const programVersion = "0.4.1"
+const programVersion = "0.5.0"
 
 const (
 	programName = "rede"

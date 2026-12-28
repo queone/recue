@@ -86,7 +86,7 @@ Use the same offline model, root and allowed sources as the backtest. Open `rede
 in a private terminal. A question appears there only while its plan is waiting for
 approval. Close its ID with `rede close W-ID useful|wrong|late REASON`. Report a miss
 with `rede missed REPO/gavel/acN-plan.md SOURCE "what the other session knew"`.
-Inspect outcomes with `rede log`.
+Run `rede log` to see how many sessions the watcher tracks in each client and inspect outcomes.
 
 The installer registers the five watcher events in each client's user hooks. To remove them,
 delete only the command entries that invoke `rede hook claude` or `rede hook codex` from
@@ -145,8 +145,8 @@ Commands
     the state folder. Watcher IDs begin with W- and also accept late.
 
   log
-    Print the counts of events, calls, notes and closes, and the spend. Change no
-    files.
+    Print events, calls, notes, closes, spend and tracked sessions by client.
+    Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
     Read the user's messages in Claude and Codex sessions, and each plan.md idea,

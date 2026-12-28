@@ -349,6 +349,22 @@ func TestLiveRootMiss(t *testing.T) {
 	}
 }
 
+func TestLogCountsTrackedSessionsByClient(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, ".")
+	disk := watch.LiveStore{Dir: filepath.Join(w.state, "watch", notes.RootKey(w.root))}
+	must(t, disk.Update(func(d *watch.LiveData) error {
+		d.Clients["a"] = watch.Client{Client: "codex", Repo: "."}
+		d.Clients["b"] = watch.Client{Client: "codex", Repo: "."}
+		d.Clients["c"] = watch.Client{Client: "claude", Repo: "."}
+		d.Clients["excluded"] = watch.Client{Client: "claude", Repo: "other"}
+		return nil
+	}))
+	if got := w.okW(nil, "log"); !strings.Contains(got, "tracked sessions: 3 (Claude Code: 1, Codex: 2)\n") {
+		t.Fatal(got)
+	}
+}
+
 func TestScopeRecoveryAndOfflineExpiry(t *testing.T) {
 	t.Parallel()
 	w := newWatchWorld(t, ".")

@@ -46,8 +46,8 @@ Commands
     the state folder. Watcher IDs begin with W- and also accept late.
 
   log
-    Print the counts of events, calls, notes and closes, and the spend. Change no
-    files.
+    Print events, calls, notes, closes, spend and tracked sessions by client.
+    Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
     Read the user's messages in Claude and Codex sessions, and each plan.md idea,
