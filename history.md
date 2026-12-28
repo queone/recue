@@ -4,6 +4,14 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.4.0
+
+Decisions:
+
+- Register watcher hooks during installation so adopters can use either client without editing its settings. Preserve existing hook restrictions on upgrade.
+- Leave observation off until the user chooses individual folders or all Git repositories under one directory. The directory grant includes its root repository and future repositories.
+- Bind the hooks to the selected paths so a client launched from another shell uses the same grant. Keep client trust under user control.
+
 ## v0.3.0
 
 Decisions:

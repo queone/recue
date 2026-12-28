@@ -13,12 +13,12 @@ import (
 )
 
 // acPath matches an AC's path under the root: REPO/gavel/acN-*.md, or gavel/acN-*.md for the root itself.
-var acPath = regexp.MustCompile(`^(?:([^/]+)/)?gavel/ac[0-9]+-[^/]*\.md$`)
+var acPath = regexp.MustCompile(`^(?:(.+)/)?gavel/ac[0-9]+-[^/]*\.md$`)
 
 // acRepo returns the source that holds the AC at rel, and false when rel is no AC.
 func acRepo(rel string) (string, bool) {
 	m := acPath.FindStringSubmatch(filepath.ToSlash(rel))
-	if m == nil || m[1] == "." || m[1] == ".." {
+	if m == nil || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
 		return "", false
 	}
 	if m[1] == "" {

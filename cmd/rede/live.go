@@ -39,8 +39,8 @@ func liveSetup() (pilot, error) {
 	return pilot{ws, watch.LiveStore{Dir: dir}, endpoint}, nil
 }
 func (p pilot) scope() (watch.Scope, error) {
-	scope, err := watch.LoadScope(p.state)
-	if err != nil && p.disk.Paused() == "" {
+	scope, err := watch.LoadScope(p.state, p.root)
+	if err != nil && !errors.Is(err, watch.ErrScopeRoot) && p.disk.Paused() == "" {
 		if _, existing := os.Stat(filepath.Join(p.disk.Dir, "current")); existing == nil {
 			if pauseErr := p.disk.Pause("scope", errors.New("scope unavailable")); pauseErr != nil {
 				return scope, errors.Join(err, pauseErr)
@@ -89,7 +89,7 @@ func (p pilot) hook(client string, reader io.Reader) error {
 		return usageError{"usage: rede hook claude|codex"}
 	}
 	scope, e := p.scope()
-	if errors.Is(e, watch.ErrNoScope) {
+	if errors.Is(e, watch.ErrNoScope) || (e == nil && scope.AllRoot == "" && len(scope.Sources) == 0) {
 		return nil
 	}
 	if e != nil {
@@ -99,7 +99,7 @@ func (p pilot) hook(client string, reader io.Reader) error {
 	if e = json.NewDecoder(io.LimitReader(reader, 8<<20)).Decode(&h); e != nil {
 		return e
 	}
-	if !scope.Allows(watch.RepoOf(p.root, h.Cwd)) || h.ID == "" || h.Nested || h.Remote {
+	if !scope.Allows(scope.RepoOf(p.root, h.Cwd)) || h.ID == "" || h.Nested || h.Remote {
 		return nil
 	}
 	pid, stamp := clientProcess(client)
@@ -107,7 +107,7 @@ func (p pilot) hook(client string, reader io.Reader) error {
 		return nil
 	}
 	c, id, cwd, identityErr := watch.Identity(h.Path)
-	if identityErr != nil || c != client || id != h.ID || watch.RepoOf(p.root, cwd) != watch.RepoOf(p.root, h.Cwd) {
+	if identityErr != nil || c != client || id != h.ID || scope.RepoOf(p.root, cwd) != scope.RepoOf(p.root, h.Cwd) {
 		// A later hook can admit the session after its header is available.
 		return nil
 	}
@@ -156,7 +156,7 @@ func (p pilot) hook(client string, reader io.Reader) error {
 		time.Sleep(15 * time.Millisecond)
 	}
 	err := fmt.Errorf("watcher did not acknowledge %s: %v", h.Event, lastErr)
-	_ = p.disk.Pause(watch.RepoOf(p.root, h.Cwd), err)
+	_ = p.disk.Pause(scope.RepoOf(p.root, h.Cwd), err)
 	return err
 }
 
@@ -192,7 +192,7 @@ type runner struct {
 }
 
 func (p pilot) serve() error {
-	if s, e := p.scope(); e != nil || len(s.Sources) == 0 {
+	if s, e := p.scope(); e != nil || s.AllRoot == "" && len(s.Sources) == 0 {
 		return e
 	}
 	if e := os.MkdirAll(p.disk.Dir, 0700); e != nil {
@@ -285,7 +285,7 @@ func (p pilot) serve() error {
 			}
 			continue
 		}
-		key := strings.Join(scope.Sources, "\x00")
+		key := scope.AllRoot + "\x00" + strings.Join(scope.Sources, "\x00")
 		gen, e := os.ReadFile(filepath.Join(p.disk.Dir, "current"))
 		if e != nil {
 			return e
@@ -411,8 +411,13 @@ func (r *runner) work(v *watch.Version) error {
 			if e != nil {
 				return e
 			}
-			if !slices.Equal(scope.Sources, now.Sources) {
+			if scope.AllRoot != now.AllRoot || !slices.Equal(scope.Sources, now.Sources) {
 				return errors.New("scope changed during catch-up")
+			}
+			for _, src := range idx.Sources {
+				if !now.Allows(src) {
+					return errors.New("repository left scope during catch-up")
+				}
 			}
 			d.SourcePaths = idx.SourcePaths
 			d.Compass, d.Positions, d.SourceHashes, d.Info = idx.Compass, idx.Positions, idx.SourceHashes, idx.Info
@@ -616,7 +621,7 @@ func (p pilot) display(w io.Writer) error {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		scopeKey := strings.Join(s.Sources, "\x00")
+		scopeKey := s.AllRoot + "\x00" + strings.Join(s.Sources, "\x00")
 		if scopeKey != priorScope {
 			if e := p.reconcile(); e != nil {
 				if _, scopeErr := p.scope(); scopeErr != nil {
@@ -727,6 +732,14 @@ func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool
 
 func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 	p, e := liveSetup()
+	if e != nil && cmd == "hook" && len(pos) == 1 && (pos[0] == "claude" || pos[0] == "codex") {
+		if store, se := store(false); se == nil {
+			scope, se := watch.LoadScope(store.Dir, "")
+			if errors.Is(se, watch.ErrNoScope) || (se == nil && scope.AllRoot == "" && len(scope.Sources) == 0) {
+				return nil
+			}
+		}
+	}
 	if e != nil {
 		return e
 	}

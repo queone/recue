@@ -139,7 +139,7 @@ func (d *LiveData) Open(v Version) bool {
 // write returns a candidate. User input and newer writes invalidate an outstanding decision.
 func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error) {
 	h := s.Hook
-	repo := RepoOf(root, h.Cwd)
+	repo := scope.RepoOf(root, h.Cwd)
 	if h.ID == "" || !scope.Allows(repo) || h.Remote {
 		return nil, nil
 	}
@@ -153,6 +153,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 		d.shut(h.ID, s.At)
 		return nil, nil
 	}
+	c.AllRoot = scope.AllRoot
 	c.Repo, c.Transcript, c.Client, c.PID, c.Process = repo, h.Path, s.Client, s.PID, s.Process
 	switch h.Event {
 	case "SessionEnd":
@@ -488,6 +489,7 @@ func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence)
 	folderVerified := false
 	var confirmed Version
 	replay := newLiveReplay(root)
+	replay.scope = Scope{AllRoot: c.AllRoot, resolved: map[string]string{}}
 	writes := c.Writes
 	if len(writes) == 0 && c.WriteTool != "" && c.Pending != "" {
 		writes = map[string]pendingWrite{c.WriteTool: {c.Pending, c.WriteHash}}
@@ -529,7 +531,7 @@ func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence)
 				} else if r.Type == "turn_context" {
 					folderVerified = true
 				}
-				if inTurn && r.Type == "turn_context" && RepoOf(root, codexTurnCwd(line)) != c.Repo {
+				if inTurn && r.Type == "turn_context" && replay.scope.RepoOf(root, codexTurnCwd(line)) != c.Repo {
 					return TranscriptBoundary{}, Version{}, "turn_context repository changed"
 				}
 				if inTurn {
@@ -695,7 +697,7 @@ func laterInputReason(root string, c Client) string {
 				if cwd == "" {
 					return "turn_context missing absolute cwd"
 				}
-				if RepoOf(root, cwd) != c.Repo {
+				if (Scope{AllRoot: c.AllRoot}).RepoOf(root, cwd) != c.Repo {
 					return "turn_context repository changed"
 				}
 			}

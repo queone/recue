@@ -12,6 +12,12 @@ const helpBody = `Usage
   rede COMMAND [OPTIONS] [ARGUMENTS]
 
 Commands
+  install
+    Register watcher hooks and select off, individual folders, or all repositories.
+    Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
+    For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
+    Remove only rede hook commands from the user settings named during setup.
+
   event REPO TAG
     Read the facts about REPO's release TAG and about each repository under the
     root that adopts it, make one read-only Claude call, and write a note for each

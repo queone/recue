@@ -26,6 +26,7 @@ type LiveStore struct {
 	Limit int64
 }
 type Client struct {
+	AllRoot                                 string                  `json:",omitempty"`
 	NativeWrite                             time.Time               `json:",omitzero"`
 	FinishedWrites                          map[string]bool         `json:",omitempty"`
 	WriteFence                              time.Time               `json:",omitzero"`
@@ -83,6 +84,7 @@ type Suppression struct {
 }
 
 type LiveData struct {
+	AllRoot      string          `json:",omitempty"`
 	ReplyKeys    map[string]bool `json:",omitempty"` // Opaque replay keys outlive detailed stop records.
 	Suppressed   map[string]Suppression
 	Replaced     map[string]bool `json:"-"` // source checkpoints replaced during this refresh
@@ -270,6 +272,16 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 	})
 }
 func (d *LiveData) Expire(scope Scope, now time.Time) {
+	if d.AllRoot != scope.AllRoot {
+		// Folder and work-tree grants can give the same text different owners.
+		// Discard derived evidence before admitting it under the new grant.
+		d.expireSources(Scope{}, now)
+		d.Incomplete = "waiting for catch-up under changed scope"
+	}
+	d.AllRoot = scope.AllRoot
+	d.expireSources(scope, now)
+}
+func (d *LiveData) expireSources(scope Scope, now time.Time) {
 	d.Sources = slices.Clone(scope.Sources)
 	cut := now.Add(-retention)
 	goals := d.Compass[:0]

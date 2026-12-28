@@ -73,9 +73,16 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 		return err
 	}
 	// The scope comes first: without it, the run reads nothing, not even the embedder's setting.
-	scope, err := watch.LoadScope(ws.state)
+	scope, err := watch.LoadScope(ws.state, ws.root)
 	if err != nil {
 		return err
+	}
+	if scope, err = scope.Discover(); err != nil {
+		return err
+	}
+	if len(scope.Sources) == 0 {
+		fmt.Fprintln(stdout, "No repositories in scope.")
+		return nil
 	}
 	if ws.embedder, err = embed.FromEnv(); err != nil {
 		return err
@@ -222,7 +229,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 			continue
 		}
 		// The scope is read again before each call, so a source removed meanwhile sends nothing.
-		now, err := watch.LoadScope(ws.state)
+		now, err := watch.LoadScope(ws.state, ws.root)
 		if err != nil {
 			return err
 		}

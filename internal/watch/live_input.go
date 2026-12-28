@@ -106,7 +106,7 @@ func allowedClaudeFolder(root, name string, scope Scope) bool {
 		if claudeDirName(dir) == name {
 			return true
 		}
-		if repo == "." || !strings.HasPrefix(name, claudeDirName(dir)+"-") {
+		if (repo == "." && scope.AllRoot == "") || !strings.HasPrefix(name, claudeDirName(dir)+"-") {
 			continue
 		}
 		found := false
@@ -142,7 +142,7 @@ func liveFiles(claude, codex, root string, scope Scope, known map[string]bool) (
 		p := filepath.Join(root, repo)
 		name := claudeDirName(p)
 		allowedDirs[name] = true
-		if repo != "." {
+		if repo != "." || scope.AllRoot != "" {
 			nestedPrefixes = append(nestedPrefixes, name+"-")
 		}
 	}
@@ -191,9 +191,13 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		return d, err
 	}
 	root = realRoot
-	d.Incomplete = ""
+	scope, err = scope.Discover()
+	if err != nil {
+		return d, err
+	}
 	since := now.Add(-retention)
 	d.Expire(scope, now)
+	d.Incomplete = ""
 	known := map[string]bool{}
 	for _, path := range d.SourcePaths {
 		known[path], known[filepath.Dir(path)] = true, true
@@ -229,7 +233,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 			}
 			return d, fmt.Errorf("%s: %w", filepath.Base(path), e)
 		}
-		repo := RepoOf(root, cwd)
+		repo := scope.RepoOf(root, cwd)
 		if client == "" || !scope.Allows(repo) {
 			continue
 		}
@@ -244,13 +248,13 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		if pos > 0 {
 			cursor = goalCursor{d.SourceDirs[key], d.SourceTurns[key]}
 		}
-		end, hash, items, e := readGoals(path, client, repo, id, pos, d.SourceHashes[key], since, MaxChunks()-len(additions), root, &cursor)
+		end, hash, items, e := readGoals(path, client, repo, id, pos, d.SourceHashes[key], since, MaxChunks()-len(additions), root, &cursor, scope)
 		replaced := errors.Is(e, errPrefixChanged)
 		if replaced {
 			d.Compass = slices.DeleteFunc(d.Compass, func(item Entry) bool { return item.Repo == repo && item.Session == id })
 			pos = 0
 			cursor = goalCursor{}
-			end, hash, items, e = readGoals(path, client, repo, id, 0, "", since, MaxChunks()-len(additions), root, &cursor)
+			end, hash, items, e = readGoals(path, client, repo, id, 0, "", since, MaxChunks()-len(additions), root, &cursor, scope)
 		}
 		if errors.Is(e, errAwaitFolder) {
 			d.Incomplete = errAwaitFolder.Error()
@@ -259,7 +263,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		}
 		var versions []Version
 		if client == "claude" && end > pos {
-			versions, e = checkpointTrail(path, root, repo, id, since, end, hash)
+			versions, e = checkpointTrail(path, root, repo, id, since, end, hash, scope)
 			if e != nil {
 				return d, e
 			}
@@ -345,7 +349,7 @@ func codexTaskEnded(rec record, line []byte) bool {
 	return json.Unmarshal(line, &event) == nil && (event.Payload.Type == "task_complete" || event.Payload.Type == "turn_aborted")
 }
 
-func readGoals(path, client, repo, id string, offset int64, expected string, since time.Time, limit int, root string, cursor *goalCursor) (int64, string, []Entry, error) {
+func readGoals(path, client, repo, id string, offset int64, expected string, since time.Time, limit int, root string, cursor *goalCursor, scope Scope) (int64, string, []Entry, error) {
 	start := offset
 	f, e := os.Open(path)
 	if e != nil {
@@ -420,7 +424,7 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 		digest.Write(line)
 		offset += int64(len(line))
 		if client == "codex" && rec.Type == "session_meta" {
-			if rec.Payload == nil || rec.Payload.ID != id || !interactiveCodex(rec.Payload) || RepoOf(root, rec.Payload.Cwd) != repo {
+			if rec.Payload == nil || rec.Payload.ID != id || !interactiveCodex(rec.Payload) || scope.RepoOf(root, rec.Payload.Cwd) != repo {
 				return offset, "", nil, errors.New("transcript identity changed")
 			}
 			*cursor = goalCursor{}
@@ -433,16 +437,16 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 			turn, _ := turnMarker(rec, line)
 			*cursor = goalCursor{cwd, turn}
 			if pending != nil {
-				if turn == "" || turn != pending.turn || RepoOf(root, cwd) != repo {
+				if turn == "" || turn != pending.turn || scope.RepoOf(root, cwd) != repo {
 					out = out[:pending.count]
 				}
 				pending = nil
 			}
 		}
-		if client == "codex" && pending == nil && (cursor.turn == "" || RepoOf(root, cursor.dir) != repo) {
+		if client == "codex" && pending == nil && (cursor.turn == "" || scope.RepoOf(root, cursor.dir) != repo) {
 			continue
 		}
-		if client == "claude" && rec.Type == "user" && (!filepath.IsAbs(rec.Cwd) || RepoOf(root, rec.Cwd) != repo) {
+		if client == "claude" && rec.Type == "user" && (!filepath.IsAbs(rec.Cwd) || scope.RepoOf(root, rec.Cwd) != repo) {
 			continue
 		}
 		if rec.Timestamp.Before(since) {
@@ -587,17 +591,17 @@ func historicalTrail(path, root, repo, id string, since time.Time) ([]Version, e
 		return nil, e
 	}
 	defer f.Close()
-	return replayTrail(f, root, repo, id, since)
+	return replayTrail(f, root, repo, id, since, Scope{})
 }
 
-func checkpointTrail(path, root, repo, id string, since time.Time, end int64, hash string) ([]Version, error) {
+func checkpointTrail(path, root, repo, id string, since time.Time, end int64, hash string, scope Scope) ([]Version, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	digest := sha256.New()
-	versions, err := replayTrail(io.TeeReader(io.LimitReader(f, end), digest), root, repo, id, since)
+	versions, err := replayTrail(io.TeeReader(io.LimitReader(f, end), digest), root, repo, id, since, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -607,8 +611,9 @@ func checkpointTrail(path, root, repo, id string, since time.Time, end int64, ha
 	return versions, nil
 }
 
-func replayTrail(input io.Reader, root, repo, id string, since time.Time) ([]Version, error) {
+func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope Scope) ([]Version, error) {
 	s := newLiveReplay(root)
+	s.scope = scope
 	var t transcript
 	reader := bufio.NewReader(input)
 	for {
@@ -651,7 +656,7 @@ func newLiveReplay(root string) session {
 }
 
 func (s *session) inSource(r record, repo, id string) bool {
-	if r.SessionID == id && filepath.IsAbs(r.Cwd) && RepoOf(s.root, r.Cwd) == repo {
+	if r.SessionID == id && filepath.IsAbs(r.Cwd) && s.scope.RepoOf(s.root, r.Cwd) == repo {
 		return true
 	}
 	// Never carry an edit base across an unobserved context.
@@ -721,7 +726,7 @@ func (d *LiveData) PublishTrail(snapshot LiveData, root string, now time.Time) e
 		var replay []Version
 		if slices.ContainsFunc(d.Trail, func(v Version) bool { return v.Writer == repo && v.Session == id && !v.Native }) {
 			var err error
-			replay, err = checkpointTrail(path, root, repo, id, now.Add(-retention), snapshot.Positions[key], snapshot.SourceHashes[key])
+			replay, err = checkpointTrail(path, root, repo, id, now.Add(-retention), snapshot.Positions[key], snapshot.SourceHashes[key], Scope{AllRoot: snapshot.AllRoot})
 			if err != nil {
 				return err
 			}

@@ -358,7 +358,7 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 	seenVer := map[vkey]int{}
 	for _, real := range reals {
 		f := byReal[real]
-		r := readTranscript(f.path, root, f.archive)
+		r := readTranscript(f.path, root, f.archive, scope)
 		// A transcript whose session's folder is known to be outside the root or the scope is not an input,
 		// so its problems do not count.
 		if r.located && (r.repo == "" || !scope.Allows(r.repo)) {
@@ -409,7 +409,7 @@ type transcript struct {
 // readTranscript reads one Claude or Codex transcript whole. A line ending in a newline that does not parse,
 // or a record without a field rede reads, is a problem. A last line with no newline is read when it parses;
 // when it does not, a live transcript is still being written there, and an archive is cut short.
-func readTranscript(path, root string, archive bool) transcript {
+func readTranscript(path, root string, archive bool, scope Scope) transcript {
 	var t transcript
 	f, err := os.Open(path)
 	if err != nil {
@@ -417,8 +417,9 @@ func readTranscript(path, root string, archive bool) transcript {
 		return t
 	}
 	defer f.Close()
-	s := session{root: root, calls: map[string]toolCall{}, text: map[string]*string{},
+	s := session{scope: scope, root: root, calls: map[string]toolCall{}, text: map[string]*string{},
 		dirty: map[string]time.Time{}, broken: map[string]bool{}}
+	var turn replayTurn
 	r := bufio.NewReaderSize(f, 1<<20)
 	for n := 1; ; n++ {
 		line, err := r.ReadBytes('\n')
@@ -441,7 +442,11 @@ func readTranscript(path, root string, archive bool) transcript {
 				if !rec.Timestamp.IsZero() && (t.first.IsZero() || rec.Timestamp.Before(t.first)) {
 					t.first = rec.Timestamp
 				}
-				s.step(rec, &t)
+				if scope.AllRoot != "" && (rec.codex || rec.Type == "turn_context" || rec.Type == "event_msg") {
+					turn.step(&s, rec, line, &t)
+				} else {
+					s.step(rec, &t)
+				}
 			}
 		}
 		if !complete {
@@ -453,8 +458,54 @@ func readTranscript(path, root string, archive bool) transcript {
 	return t
 }
 
+// A task may emit user input before turn_context proves its repository. Keep that
+// input private to the turn until its ID and work tree match. Finishing, replacing
+// or truncating an unverified turn never publishes its messages.
+type replayTurn struct {
+	id               string
+	pending          transcript
+	waiting, allowed bool
+}
+
+func (turn *replayTurn) step(s *session, r record, line []byte, t *transcript) {
+	if r.Type == "session_meta" || codexTaskEnded(r, line) {
+		*turn = replayTurn{}
+		s.reply = ""
+		if r.Type == "session_meta" {
+			s.step(r, t)
+		}
+		return
+	}
+	if id, marker := turnMarker(r, line); marker {
+		if id == "" || id != turn.id {
+			*turn = replayTurn{id: id, waiting: id != ""}
+			s.reply = ""
+		}
+		if r.Type == "turn_context" {
+			turn.allowed = id != "" && s.repo != "" && s.scope.RepoOf(s.root, codexTurnCwd(line)) == s.repo
+			if turn.allowed {
+				t.messages = append(t.messages, turn.pending.messages...)
+			} else {
+				s.reply = ""
+			}
+			turn.pending = transcript{}
+			turn.waiting = false
+		}
+		return
+	}
+	if r.Type == "response_item" {
+		if turn.waiting {
+			s.step(r, &turn.pending)
+		} else if turn.allowed {
+			s.step(r, t)
+		}
+	}
+}
+
 // session is the state of one transcript as it is read.
 type session struct {
+	scope Scope
+
 	root        string
 	id, repo    string
 	located     bool
@@ -483,7 +534,15 @@ func (s *session) step(rec record, t *transcript) {
 		s.interactive = &v
 	}
 	if !s.located {
-		s.repo, s.located = RepoOf(s.root, rec.Cwd), true
+		s.repo, s.located = s.scope.RepoOf(s.root, rec.Cwd), true
+	}
+	if s.scope.AllRoot != "" && s.scope.RepoOf(s.root, rec.Cwd) != s.repo {
+		s.reply = ""
+		clear(s.calls)
+		clear(s.text)
+		clear(s.dirty)
+		clear(s.broken)
+		return
 	}
 	if s.id == "" {
 		s.id = rec.SessionID
@@ -578,10 +637,11 @@ func (s *session) endTurn(t *transcript) {
 
 func (s *session) stepCodex(rec record, t *transcript) {
 	p := rec.Payload
+
 	switch {
 	case rec.Type == "session_meta":
 		s.id = p.ID
-		s.repo, s.located = RepoOf(s.root, p.Cwd), true
+		s.repo, s.located = s.scope.RepoOf(s.root, p.Cwd), true
 		v := interactiveCodex(p)
 		s.interactive = &v
 	case rec.Type == "response_item" && p.Type == "message" && p.Role == "assistant":

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -89,7 +90,17 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 	default:
 		log, err := git("log", "--reverse", "--format=%H %cI", "--", "plan.md")
 		if err != nil {
-			return nil, err
+			// A newly initialized work tree has no commit history yet.
+			ref, refErr := git("symbolic-ref", "-q", "HEAD")
+			if refErr != nil {
+				return nil, err
+			}
+			exists := gather.Git("-C", dir, "show-ref", "--exists", strings.TrimSpace(string(ref))).Run()
+			var exit *exec.ExitError
+			if !errors.As(exists, &exit) || exit.ExitCode() != 2 {
+				return nil, err
+			}
+			log = nil
 		}
 		for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
 			if line == "" {

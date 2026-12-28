@@ -276,6 +276,25 @@ read-only and advisory.
   incomplete inputs, or past the limit, ends with `verdict: inconclusive` and the reason, with or without
   `--cases`.
 
+### Watcher installation and scope
+
+The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. It merges
+the five watcher events in Claude Code's settings.json and Codex's hooks.json for clients
+found on PATH. The commands bind the root, state, Python and client homes to absolute paths.
+A private install.json in the user's local rede data folder remembers those paths for future installs.
+A retry picks up missing clients and retains existing settings. Resolve any reported settings
+error before retrying. A custom command naming rede is left for the adopter to reconcile.
+Commands that call an external script without naming rede keep their existing registration. Setup checks one synthetic string with the offline embedding runtime.
+Client trust, disabled hooks, model installation and sign-in remain under the user's control.
+
+An explicit sources array keeps its folder semantics. An empty array turns observation off.
+Alternatively, the scope file may hold a single `allRoot` with the chosen directory's canonical
+absolute path. A different root cannot use this grant. Repo identities are relative Git work-tree
+roots, including `.` for the chosen directory's own repository. Each session belongs to the
+innermost work tree that contains it. Live indexing and replay discover later repositories
+and their eligible historical sessions. Discovery skips directory links. Changing scope
+rechecks evidence before a judge call.
+
 ### Live plan stops
 
 Historical replay and the live service use the same local matcher. The service keeps source

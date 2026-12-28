@@ -31,7 +31,7 @@ func probeSignal(t *testing.T, d *LiveData, root, id, turn, event, command, resp
 	if err := os.WriteFile(h.Path, []byte(probeReply(h.Cwd, turn, h.Last)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	v, e := d.Observe(root, Scope{[]string{"work"}}, Signal{Hook: h, Client: "codex", At: time.Now()})
+	v, e := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Hook: h, Client: "codex", At: time.Now()})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -75,7 +75,7 @@ func TestDelayedStopAfterInput(t *testing.T) {
 				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
-				v, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: client, Hook: h, At: time.Now()})
+				v, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: client, Hook: h, At: time.Now()})
 				if err != nil || (v == nil) != delayed {
 					t.Fatalf("delayed=%t, version=%v, err=%v", delayed, v, err)
 				}
@@ -176,7 +176,7 @@ func TestIdenticalPlansHaveSeparateDecisions(t *testing.T) {
 		t.Helper()
 		at = at.Add(time.Millisecond)
 		h := Hook{Event: event, ID: id, Turn: "one", Path: filepath.Join(root, id), Cwd: cwd, Tool: "apply_patch", ToolID: "write", Input: command, Output: result, Last: "Awaiting Implement."}
-		v, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "codex", At: at, Hook: h})
+		v, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "codex", At: at, Hook: h})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +211,7 @@ func TestIdenticalPlansHaveSeparateDecisions(t *testing.T) {
 	if second == nil || second.Session != "b" || d.Open(*first) || !d.Open(*second) {
 		t.Fatal("answered decision blocked the other writer")
 	}
-	d.Expire(Scope{[]string{"work"}}, at.Add(retention+time.Second))
+	d.Expire(Scope{Sources: []string{"work"}}, at.Add(retention+time.Second))
 	if len(d.Stops) != 0 {
 		t.Fatal("old detailed stops retained")
 	}
@@ -273,7 +273,7 @@ func TestLiveRetentionAndRevocation(t *testing.T) {
 	d.Misses = []Miss{{Source: "b", Repo: "a", Time: now}}
 	d.Counts["useful"] = 1
 	d.Notices["private"] = Notice{GoalRepo: "b", Repo: "a", Opened: now}
-	d.Expire(Scope{[]string{"a"}}, now)
+	d.Expire(Scope{Sources: []string{"a"}}, now)
 	if len(d.Compass) != 1 || d.Compass[0].Kind != KindIdea || len(d.Trail)+len(d.Misses)+len(d.Notices) != 0 || d.Counts["useful"] != 1 {
 		t.Fatal("wrong retention or revocation")
 	}
@@ -299,7 +299,7 @@ func TestLiveRefreshRestart(t *testing.T) {
 	home := t.TempDir()
 	now := time.Now()
 	e := new(countingEmbed)
-	scope := Scope{[]string{"work", "other"}}
+	scope := Scope{Sources: []string{"work", "other"}}
 	d, err := Refresh(freshLive(), root, home, home, scope, e, now)
 	if err != nil || e.count != 1 {
 		t.Fatalf("first refresh: %v %d", err, e.count)
@@ -334,7 +334,7 @@ func TestLiveSourceCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	cwd := goalCursor{"/allowed/src", "turn"}
-	end, h, got, e := readGoals(path, "codex", "src", "s", 0, "", time.Time{}, 99, "/allowed", &cwd)
+	end, h, got, e := readGoals(path, "codex", "src", "s", 0, "", time.Time{}, 99, "/allowed", &cwd, Scope{})
 	if e != nil || end != int64(len(a)) || len(got) != 1 {
 		t.Fatalf("partial line advanced cursor: %d %+v %v", end, got, e)
 	}
@@ -342,7 +342,7 @@ func TestLiveSourceCheckpoint(t *testing.T) {
 	if err := os.WriteFile(path, []byte(a+noTime), 0600); err != nil {
 		t.Fatal(err)
 	}
-	check, digest, _, err := readGoals(path, "codex", "src", "s", end, h, time.Now().Add(-time.Hour), 99, "/allowed", &cwd)
+	check, digest, _, err := readGoals(path, "codex", "src", "s", end, h, time.Now().Add(-time.Hour), 99, "/allowed", &cwd, Scope{})
 	if err == nil || !strings.Contains(err.Error(), "timestamp") || check != end || digest != h {
 		t.Fatalf("bad record passed checkpoint: %d %s %v", check, digest, err)
 	}
@@ -351,17 +351,17 @@ func TestLiveSourceCheckpoint(t *testing.T) {
 	if err := os.WriteFile(path, []byte(a+badContext+b), 0600); err != nil {
 		t.Fatal(err)
 	}
-	check, digest, _, err = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd)
+	check, digest, _, err = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd, Scope{})
 	if err == nil || !strings.Contains(err.Error(), "cwd") || check != end || digest != h {
 		t.Fatal("invalid turn checkpoint", check, digest, err)
 	}
 	os.WriteFile(path, []byte(a+b), 0600)
-	_, _, got, e = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd)
+	_, _, got, e = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd, Scope{})
 	if e != nil || len(got) != 1 || got[0].Text != "second goal" {
 		t.Fatalf("resume lost goal: %+v %v", got, e)
 	}
 	os.WriteFile(path, []byte(strings.Replace(a, "first", "other", 1)+b), 0600)
-	if _, _, _, e = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd); e == nil {
+	if _, _, _, e = readGoals(path, "codex", "src", "s", end, h, time.Time{}, 99, "/allowed", &cwd, Scope{}); e == nil {
 		t.Fatal("same-size rewrite inherited cursor")
 	}
 }
@@ -378,7 +378,7 @@ func TestCodexGoalWaitsForItsTurnFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		read := func(want error) (int64, []Entry) {
-			end, _, goals, err := readGoals(path, "codex", "allowed", "s", 0, "", time.Time{}, 99, root, &cursor)
+			end, _, goals, err := readGoals(path, "codex", "allowed", "s", 0, "", time.Time{}, 99, root, &cursor, Scope{})
 			if !errors.Is(err, want) {
 				t.Fatal(err)
 			}
@@ -435,7 +435,7 @@ func TestClaudeSubfolderSource(t *testing.T) {
 			}
 		}
 	}
-	d, err := Refresh(freshLive(), root, home, home, Scope{[]string{"work"}}, new(countingEmbed), time.Now())
+	d, err := Refresh(freshLive(), root, home, home, Scope{Sources: []string{"work"}}, new(countingEmbed), time.Now())
 	if err != nil || len(d.Compass) != 1 || d.Compass[0].Text != "goal for work" || d.Compass[0].Session != "work" {
 		t.Fatalf("unexpected nested goals: %+v, %v", d.Compass, err)
 	}
@@ -506,7 +506,7 @@ func TestClaudeWriteBeforeReplacementRefresh(t *testing.T) {
 	path := filepath.Join(dir, "s.jsonl")
 	now := time.Now()
 	header := fmt.Sprintf(`{"type":"user","entrypoint":"cli","sessionId":"s","timestamp":%q,"cwd":%q,"message":{"content":"start"}}`, now.Format(time.RFC3339Nano), cwd) + "\n"
-	scope := Scope{[]string{"work"}}
+	scope := Scope{Sources: []string{"work"}}
 	if err := os.WriteFile(path, []byte(header), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestUnwrittenAfterRevocation(t *testing.T) {
 	if !d.ReserveNotice(n, now) {
 		t.Fatal("reservation failed")
 	}
-	d.Expire(Scope{[]string{"work", "goals"}}, now)
+	d.Expire(Scope{Sources: []string{"work", "goals"}}, now)
 	if len(d.Notices) != 0 {
 		t.Fatal("revoked notice kept")
 	}
@@ -643,7 +643,7 @@ func TestClaudeCurrentTranscriptAtStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			h := Hook{ID: "s", Path: path, Cwd: cwd, Tool: "Edit", ToolID: "second", Event: "PostToolUse", Input: json.RawMessage(edit)}
-			scope := Scope{[]string{"work"}}
+			scope := Scope{Sources: []string{"work"}}
 			if _, err := d.Observe(root, scope, Signal{Client: "claude", Hook: h, At: now}); err != nil {
 				t.Fatal(err)
 			}
@@ -707,7 +707,7 @@ func TestStopDiagnosticDoesNotRecordTranscriptText(t *testing.T) {
 		d := freshLive()
 		d.Clients["s"] = Client{Pending: probeAC, Turn: h.Turn}
 		d.Trail = []Version{{AC: probeAC, Session: "s", Native: true, Rebuilt: true}}
-		v, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "codex", At: time.Now(), Hook: h})
+		v, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "codex", At: time.Now(), Hook: h})
 		if err != nil || v != nil || len(d.Counts) != 2 || d.Counts["unverified transcript"] != 1 || d.Counts["unverified transcript: "+tc.reason] != 1 {
 			t.Fatalf("reason %q: %v %v", tc.reason, d.Counts, err)
 		}
@@ -752,14 +752,14 @@ func TestClaudeTiedWritesKeepResultOrder(t *testing.T) {
 		t.Fatal("receipt time hid transcript order")
 	}
 	h := Hook{ID: "s", Cwd: cwd, Path: path, Tool: "Write", ToolID: "a", Event: "PostToolUse", Input: json.RawMessage(fmt.Sprintf(`{"file_path":%q,"content":"last"}`, filepath.Join(cwd, probeAC)))}
-	if _, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "claude", Hook: h, At: time.Now()}); err != nil || len(d.Trail) != 2 {
+	if _, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "claude", Hook: h, At: time.Now()}); err != nil || len(d.Trail) != 2 {
 		t.Fatal("hook duplicated caught-up write", err)
 	}
-	early, err := checkpointTrail(path, root, "work", "s", time.Time{}, int64(len(calls)), fmt.Sprintf("%x", sha256.Sum256([]byte(calls))))
+	early, err := checkpointTrail(path, root, "work", "s", time.Time{}, int64(len(calls)), fmt.Sprintf("%x", sha256.Sum256([]byte(calls))), Scope{})
 	if err != nil || len(early) != 0 {
 		t.Fatal("trail crossed checkpoint", early, err)
 	}
-	if _, err := checkpointTrail(path, root, "work", "s", time.Time{}, int64(len(calls)), "wrong"); !errors.Is(err, errPrefixChanged) {
+	if _, err := checkpointTrail(path, root, "work", "s", time.Time{}, int64(len(calls)), "wrong", Scope{}); !errors.Is(err, errPrefixChanged) {
 		t.Fatal("different checkpoint accepted", err)
 	}
 	// The replacement checkpoint ends before either result. Even though the suffix
@@ -778,7 +778,7 @@ func TestClaudeTiedWritesKeepResultOrder(t *testing.T) {
 	// With no catch-up, both hooks arrive after the shared result timestamp.
 	live := freshLive()
 	at := time.Now()
-	scope := Scope{[]string{"work"}}
+	scope := Scope{Sources: []string{"work"}}
 	for i, v := range versions {
 		h.ToolID = v.ToolID
 		h.Input = json.RawMessage(fmt.Sprintf(`{"file_path":%q,"content":%q}`, filepath.Join(cwd, probeAC), v.Text))
@@ -972,7 +972,7 @@ func TestVerifiedReplySurvivesEventOrder(t *testing.T) {
 				t.Helper()
 				at = at.Add(time.Millisecond)
 				h := Hook{ID: session, Event: event, Cwd: cwd, Path: path, Last: "Awaiting Implement.", Tool: "Write", ToolID: tool, Input: json.RawMessage(input(tool))}
-				v, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "claude", At: at, Hook: h})
+				v, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "claude", At: at, Hook: h})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -993,7 +993,7 @@ func TestVerifiedReplySurvivesEventOrder(t *testing.T) {
 			}
 			send("s", "PostToolUse", "old")
 			resume := Hook{ID: "s", Event: "SessionStart", Path: path, Cwd: cwd}
-			if _, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "claude", At: at.Add(time.Nanosecond), Hook: resume, PID: 23, Process: "resumed"}); err != nil {
+			if _, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "claude", At: at.Add(time.Nanosecond), Hook: resume, PID: 23, Process: "resumed"}); err != nil {
 				t.Fatal(err)
 			}
 			if d.Clients["s"].PID != 23 || !d.Open(*selected) {
@@ -1009,7 +1009,7 @@ func TestVerifiedReplySurvivesEventOrder(t *testing.T) {
 			command, _ := json.Marshal(map[string]string{"command": addProbe})
 			status, _ := json.Marshal("Exit code: 0\nSuccess. Updated the following files:\nA " + probeAC)
 			patch := Hook{ID: "other-codex", Turn: "draft", Cwd: cwd, Path: filepath.Join(root, "other.jsonl"), Event: "PostToolUse", Tool: "apply_patch", ToolID: "native", Input: command, Output: status}
-			if _, err := d.Observe(root, Scope{[]string{"work"}}, Signal{Client: "codex", At: at, Hook: patch}); err != nil {
+			if _, err := d.Observe(root, Scope{Sources: []string{"work"}}, Signal{Client: "codex", At: at, Hook: patch}); err != nil {
 				t.Fatal(err)
 			}
 			if send("s", "Stop", "") != nil || !d.Open(*selected) || len(d.Stops) != 1 {
@@ -1059,7 +1059,7 @@ func TestLiveTrailVectors(t *testing.T) {
 	emb := new(countingEmbed)
 	d := freshLive()
 	d.Info = embed.Info{Model: "test"}
-	scope := Scope{[]string{"a"}}
+	scope := Scope{Sources: []string{"a"}}
 	v := Version{Repo: "a", Writer: "a", Rebuilt: true, Text: "same plan"}
 	vec, e := VersionVectors(d, v, scope, emb)
 	if e != nil {
@@ -1090,14 +1090,14 @@ func TestLiveGoalDependencies(t *testing.T) {
 	d := freshLive()
 	now := time.Now()
 	old := now.Add(-retention - time.Second)
-	scope := Scope{[]string{"a", "b"}}
+	scope := Scope{Sources: []string{"a", "b"}}
 	n := Notice{Repo: "a", GoalRepo: "a", Opened: now, Offered: now, GoalQuote: "earlier words", Origin: "unchanged", Dependencies: []GoalRef{{Kind: KindMessage, Repo: "b", At: old}}}
 	d.Notices["n"] = n
 	d.Expire(scope, now)
 	if d.Notices["n"].GoalQuote != "" || d.Notices["n"].Origin != "unchanged" {
 		t.Fatal("expired text or lost suppression key")
 	}
-	d.Expire(Scope{[]string{"a"}}, now)
+	d.Expire(Scope{Sources: []string{"a"}}, now)
 	if len(d.Notices) != 0 || len(d.Suppressed) != 1 {
 		t.Fatal("revocation must remove the notice and retain its anonymous repeat key")
 	}
@@ -1138,7 +1138,7 @@ func TestLivePausedStore(t *testing.T) {
 		t.Fatal("lost gap reason")
 	}
 	s.Limit = LiveLimit
-	if e = s.Recover(Scope{[]string{"work"}}, time.Now()); e != nil {
+	if e = s.Recover(Scope{Sources: []string{"work"}}, time.Now()); e != nil {
 		t.Fatal(e)
 	}
 	d, _ := s.Read()
@@ -1151,7 +1151,7 @@ func TestLivePlanRequiresItsOwnFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	home := t.TempDir()
-	s := Scope{[]string{"."}}
+	s := Scope{Sources: []string{"."}}
 	plan := filepath.Join(root, "plan.md")
 	other := filepath.Join(root, "another")
 	if e := os.Mkdir(other, 0700); e != nil {

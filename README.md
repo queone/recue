@@ -16,13 +16,22 @@ suggested step.
 
 ## Start
 
-Install it with Go:
+Install or upgrade rede and register its watcher with Claude Code and Codex on your PATH:
 
 ```sh
-go install github.com/queone/rede/cmd/rede@latest
+go run github.com/queone/rede/cmd/rede@latest install
 ```
 
-Claude Code must be installed and signed in, with `claude` on `PATH`. The repositories sit directly under
+Choose `all` for the selected directory's own Git repository and every repository below it,
+including future ones. Choose `individual` to list folders, or press Enter on a fresh install
+to leave observation off. An upgrade keeps your choice. Restart your clients and review
+their hook trust settings. Setup prints a command to open the matching `rede watch` terminal.
+
+Run `rede install` again after adding a client or changing scope. For the binary alone,
+use `go install github.com/queone/rede/cmd/rede@latest`. See the v0.1 upgrade instructions
+below if the old host is still running.
+
+For release notes, Claude Code must be installed and signed in, with `claude` on `PATH`. The repositories sit directly under
 `~/code`, or under the folder that `REDE_ROOT` names.
 
 After a `gavel` release, run:
@@ -79,23 +88,9 @@ approval. Close its ID with `rede close W-ID useful|wrong|late REASON`. Report a
 with `rede missed REPO/gavel/acN-plan.md SOURCE "what the other session knew"`.
 Inspect outcomes with `rede log`.
 
-Register the events below in Claude Code settings and in the Codex user hooks file.
-Use the absolute path to your built rede for each command. Set `REDE_ROOT`,
-`REDE_STATE` and `REDE_PYTHON` consistently for the terminal and both clients.
-Use `rede hook claude` for Claude and `rede hook codex` for Codex. For example:
-
-```json
-{"hooks":{
-  "SessionStart":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
-  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
-  "PostToolUse":[{"matcher":"apply_patch","hooks":[{"type":"command","command":"rede hook codex"}]}],
-  "Stop":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
-  "SessionEnd":[{"hooks":[{"type":"command","command":"rede hook codex"}]}]
-}}
-```
-
-For Claude use the matcher `Write|Edit|MultiEdit`. Review and trust your own hooks in
-the client. Remove these hook entries to disable the pilot. The private live store
+The installer registers the five watcher events in each client's user hooks. To remove them,
+delete only the command entries that invoke `rede hook claude` or `rede hook codex` from
+the files named by the installer. Keep other hooks in the same event. The private live store
 retains current plan ideas and 30 days of messages and versions within 256 MiB.
 After a week, review timely useful notices, late or wrong notices, skips and misses.
 
@@ -116,6 +111,12 @@ Usage
   rede COMMAND [OPTIONS] [ARGUMENTS]
 
 Commands
+  install
+    Register watcher hooks and select off, individual folders, or all repositories.
+    Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
+    For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
+    Remove only rede hook commands from the user settings named during setup.
+
   event REPO TAG
     Read the facts about REPO's release TAG and about each repository under the
     root that adopts it, make one read-only Claude call, and write a note for each
