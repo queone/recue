@@ -41,7 +41,7 @@ func candidateProxy(t *testing.T, base string) string {
 			if d.IsDir() || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			if !strings.HasSuffix(path, ".go") && d.Name() != "embed.py" && d.Name() != "go.mod" {
+			if !strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".py") && d.Name() != "go.mod" {
 				return nil
 			}
 			rel, e := filepath.Rel(root, path)
@@ -217,6 +217,8 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	must(t, e)
 	gotHooks, e := os.ReadFile(cfg)
 	must(t, e)
+	// A saved missing Python now falls back to the private setup path.
+	oldHooks = bytes.ReplaceAll(oldHooks, []byte("missing python"), []byte(".local/share/rede/venv/bin/python"))
 	if !bytes.Equal(oldHooks, gotHooks) {
 		t.Fatal("upgrade rebound hooks")
 	}

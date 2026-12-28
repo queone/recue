@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const programVersion = "0.5.0"
+const programVersion = "0.6.0"
 
 const (
 	programName = "rede"
@@ -30,7 +30,7 @@ func (e usageError) Error() string { return e.msg }
 // commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"install": {}, "event": {}, "hook": {}, "watch-service": {}, "watch": {}, "missed": {},
+	"install": {}, "doc": {}, "event": {}, "hook": {}, "watch-service": {}, "watch": {}, "missed": {},
 	"notes":    {"-a": "all", "--all": "all"},
 	"close":    {},
 	"log":      {},
@@ -128,6 +128,11 @@ func want(cmd string, pos []string, n int, form string) error {
 
 func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []string, stdout, stderr io.Writer) error {
 	switch cmd {
+	case "doc":
+		if err := want(cmd, pos, 0, ""); err != nil {
+			return err
+		}
+		return doctor(stdout)
 	case "install":
 		if err := want(cmd, pos, 0, ""); err != nil {
 			return err

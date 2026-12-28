@@ -31,6 +31,11 @@ Run `rede install` again after adding a client or changing scope. For the binary
 use `go install github.com/queone/rede/cmd/rede@latest`. See the v0.1 upgrade instructions
 below if the old host is still running.
 
+Run `rede doc` to see the Python path, package version, model snapshot and offline
+embedding result. It exits nonzero when a check fails. On Apple Silicon, the installer
+reuses a working Python environment and cache. If setup is needed, it shows what would
+be installed or downloaded and asks once. Press Enter to skip it.
+
 For release notes, Claude Code must be installed and signed in, with `claude` on `PATH`. The repositories sit directly under
 `~/code`, or under the folder that `REDE_ROOT` names.
 
@@ -54,7 +59,8 @@ rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
 This prototype checks whether `rede` can find, for a past AC, the earlier goal it should have been held to.
 The search runs on the Mac with a small local model; only `--judge` calls Claude.
 
-Make a Python 3.15 venv with the model package, and download the model once:
+Use `rede install` for the embedding setup. For manual setup, make a Python 3.15
+environment and download the model once:
 
 ```sh
 python3.15 -m venv ~/.local/share/rede/venv
@@ -113,9 +119,13 @@ Usage
 Commands
   install
     Register watcher hooks and select off, individual folders, or all repositories.
+    Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
     For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
     Remove only rede hook commands from the user settings named during setup.
+
+  doc
+    Check the watcher runtime, cached model and an offline embedding. Change no files.
 
   event REPO TAG
     Read the facts about REPO's release TAG and about each repository under the

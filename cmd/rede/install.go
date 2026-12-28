@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/queone/rede/internal/agent"
 	"github.com/queone/rede/internal/embed"
@@ -215,16 +214,11 @@ func install(in io.Reader, out io.Writer) error {
 	}
 	// Remember install-time locations when a later shell or GUI has a different
 	// environment. This file contains paths only. The scope file still grants access.
-	profile := filepath.Join(home, ".local", "share", "rede", "install.json")
-	var prior map[string]string
-	if b, e := os.ReadFile(profile); e == nil {
-		if e = json.Unmarshal(b, &prior); e != nil {
-			return fmt.Errorf("invalid installer paths in %s: %w", profile, e)
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return e
+	profile, prior, err := readInstallProfile(home)
+	if err != nil {
+		return err
 	}
-	for _, key := range []string{"REDE_ROOT", "REDE_STATE", "REDE_PYTHON", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "REDE_EMBED_MODEL"} {
+	for _, key := range []string{"REDE_ROOT", "REDE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 		if os.Getenv(key) == "" && prior[key] != "" {
 			if e := os.Setenv(key, prior[key]); e != nil {
 				return e
@@ -244,19 +238,33 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "Installed", binary)
-	root, enabled, err := installScope(bufio.NewReader(in), out, home, stateDir)
+	reader := bufio.NewReader(in)
+	root, enabled, err := installScope(reader, out, home, stateDir)
 	if err != nil {
 		return err
 	}
-	python := os.Getenv("REDE_PYTHON")
-	if python == "" {
-		python = filepath.Join(home, ".local", "share", "rede", "venv", "bin", "python")
-	} else if p, e := exec.LookPath(python); e == nil {
-		python = p
-	}
-	python, err = filepath.Abs(python)
+	local, err := inspectRuntime(home, prior)
 	if err != nil {
 		return err
+	}
+	local.report(out)
+	setupErr := local.setup(reader, out)
+	python := local.python
+	model := firstValue(os.Getenv("REDE_EMBED_MODEL"), prior["REDE_EMBED_MODEL"])
+	cache := local.cache
+	if local.Package == "" && local.explicit == "" {
+		python = filepath.Join(local.venv, "bin", "python")
+	}
+	if local.Dimensions == 0 && prior["REDE_PYTHON"] != "" {
+		oldCache := prior["HF_HUB_CACHE"]
+		oldModel := prior["REDE_EMBED_MODEL"]
+		// Legacy hooks inherited their cache from the client. Preserve that binding
+		// even if the install shell cannot reproduce the client's cache location.
+		previous := embed.CheckLocal(prior["REDE_PYTHON"], firstValue(oldModel, embed.DefaultModel), firstValue(oldCache, local.cache))
+		if previous.Dimensions > 0 || oldCache == "" && previous.Package != "" {
+			python, model, cache = prior["REDE_PYTHON"], oldModel, oldCache
+			fmt.Fprintln(out, "Keeping the previous Python, model and cache settings for client hooks.")
+		}
 	}
 	env := os.Environ()
 	claude, err := filepath.Abs(agent.ClaudeHome(env))
@@ -268,8 +276,11 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	settings := []string{"REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "REDE_PYTHON=" + python, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
-	if model := os.Getenv("REDE_EMBED_MODEL"); model != "" {
+	if model != "" {
 		settings = append(settings, "REDE_EMBED_MODEL="+model)
+	}
+	if cache != "" {
+		settings = append(settings, "HF_HUB_CACHE="+cache)
 	}
 	saved := map[string]string{}
 	for _, kv := range settings {
@@ -284,7 +295,7 @@ func install(in io.Reader, out io.Writer) error {
 		words = append(words, agent.ShellQuote(arg))
 	}
 	prefix := "env " + strings.Join(words, " ")
-	var errs []error
+	errs := []error{setupErr}
 	for _, client := range []struct{ name, path string }{{"claude", filepath.Join(claude, "settings.json")}, {"codex", filepath.Join(codex, "hooks.json")}} {
 		if _, e := exec.LookPath(client.name); e != nil {
 			fmt.Fprintln(out, client.name, "was not found on PATH")
@@ -296,12 +307,8 @@ func install(in io.Reader, out io.Writer) error {
 		}
 		fmt.Fprintln(out, client.name, "hooks registered in", client.path)
 	}
-	// Only the local probe runs in this process; clients get the same Python in their command.
-	if err = os.Setenv("REDE_PYTHON", python); err != nil {
-		return err
-	}
-	if _, _, e := (embed.Proc{Timeout: 30 * time.Second}).Embed([]string{"rede install check"}); e != nil {
-		fmt.Fprintln(out, "Local model unavailable. Follow the README model setup, then rerun rede install.", e)
+	if !local.supported || local.Dimensions == 0 || setupErr != nil {
+		fmt.Fprintln(out, "Local model unavailable. Run rede doc for details.")
 	} else {
 		fmt.Fprintln(out, "Local model passed its offline check.")
 	}

@@ -4,6 +4,14 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.6.0
+
+Decisions:
+
+- Test one fixed string offline so the diagnostic verifies the watcher's actual embedding runtime without reading session text.
+- Reuse working Python and model files. Ask once before setting up missing parts so the user controls downloads and changes to the private environment.
+- Keep a working hook configuration if replacement setup fails so an upgrade can be retried while sessions keep using embeddings.
+
 ## v0.4.0
 
 Decisions:

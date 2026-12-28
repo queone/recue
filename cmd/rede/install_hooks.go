@@ -64,6 +64,9 @@ func ownedHook(command, client string) bool {
 		if len(args) > 0 && strings.HasPrefix(args[0], "REDE_EMBED_MODEL=") {
 			args = args[1:]
 		}
+		if len(args) > 0 && strings.HasPrefix(args[0], "HF_HUB_CACHE=") {
+			args = args[1:]
+		}
 	}
 	return len(args) == 3 && (args[0] == "rede" || filepath.IsAbs(args[0]) && filepath.Base(args[0]) == "rede") && args[1] == "hook" && args[2] == client
 }

@@ -284,8 +284,25 @@ found on PATH. The commands bind the root, state, Python and client homes to abs
 A private install.json in the user's local rede data folder remembers those paths for future installs.
 A retry picks up missing clients and retains existing settings. Resolve any reported settings
 error before retrying. A custom command naming rede is left for the adopter to reconcile.
-Commands that call an external script without naming rede keep their existing registration. Setup checks one synthetic string with the offline embedding runtime.
-Client trust, disabled hooks, model installation and sign-in remain under the user's control.
+Commands that call an external script without naming rede keep their existing registration.
+
+`rede doc` and `rede install` inspect Python, import the embedding package, resolve the
+selected model snapshot offline and embed one fixed string. No session evidence goes to the
+probe. The diagnostic exits nonzero unless it produces a finite, nonzero vector on Apple Silicon.
+An explicit REDE_PYTHON selects one interpreter. Otherwise rede tries the saved interpreter,
+its private environment and Python on PATH. A usable runtime can fetch a missing snapshot.
+HF_HUB_CACHE overrides the older HUGGINGFACE_HUB_CACHE and the hub directory under HF_HOME.
+The installer records the selected cache and binds it into future hooks.
+
+After scope selection, the installer asks once before provisioning missing components.
+It creates a private environment with python3.15 when needed, pins mlx-embeddings there and
+uses the Hugging Face Python library to fetch missing files. A complete snapshot that fails
+to load needs manual repair. Decline or EOF skips setup and continues hook registration.
+An approved setup failure exits nonzero and hook registration reports its result separately.
+If a replacement fails its probe, the installer keeps the previous working runtime settings.
+Older hooks that inherited their client's cache keep that behavior during a failed replacement.
+An interrupted private environment creation can resume on the next approved install.
+Client trust, disabled hooks and sign-in remain under the user's control.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.
 Alternatively, the scope file may hold a single `allRoot` with the chosen directory's canonical

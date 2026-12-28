@@ -14,9 +14,13 @@ const helpBody = `Usage
 Commands
   install
     Register watcher hooks and select off, individual folders, or all repositories.
+    Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
     For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
     Remove only rede hook commands from the user settings named during setup.
+
+  doc
+    Check the watcher runtime, cached model and an offline embedding. Change no files.
 
   event REPO TAG
     Read the facts about REPO's release TAG and about each repository under the

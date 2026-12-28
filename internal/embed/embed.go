@@ -61,6 +61,10 @@ func model() string {
 // Embed runs the process once with texts and returns its info and each text's vectors, each scaled to
 // length 1.
 func (p Proc) Embed(texts []string) (Info, [][][]float32, error) {
+	return p.embed(texts, os.Getenv("REDE_PYTHON"), model(), os.Environ(), os.Getenv("REDE_TEST_EMBED"))
+}
+
+func (p Proc) embed(texts []string, python, modelID string, env []string, testCmd string) (Info, [][][]float32, error) {
 	ctx := context.Background()
 	if p.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -68,12 +72,12 @@ func (p Proc) Embed(texts []string) (Info, [][][]float32, error) {
 		defer cancel()
 	}
 	var cmd *exec.Cmd
-	if t := os.Getenv("REDE_TEST_EMBED"); t != "" {
-		cmd = exec.CommandContext(ctx, t, model())
+	if testCmd != "" {
+		cmd = exec.CommandContext(ctx, testCmd, modelID)
 	} else {
-		cmd = exec.CommandContext(ctx, os.Getenv("REDE_PYTHON"), "-I", "-B", "-c", script, model())
+		cmd = exec.CommandContext(ctx, python, "-I", "-B", "-c", script, modelID)
 	}
-	cmd.Env = append(os.Environ(), "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1")
+	cmd.Env = append(env, "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1")
 	var in bytes.Buffer
 	for _, t := range texts {
 		b, _ := json.Marshal(map[string]string{"text": t})
