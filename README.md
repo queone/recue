@@ -40,7 +40,66 @@ rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
 
 `rede log` shows what the notes cost and how many proved useful.
 
-### Upgrade from v0.1
+### Try the session watcher's backtest
+
+This prototype checks whether `rede` can find, for a past AC, the earlier goal it should have been held to.
+The search runs on the Mac with a small local model; only `--judge` calls Claude.
+
+Make a Python 3.15 venv with the model package, and download the model once:
+
+```sh
+python3.15 -m venv ~/.local/share/rede/venv
+~/.local/share/rede/venv/bin/pip install mlx-embeddings==0.1.0
+~/.local/share/rede/venv/bin/hf download mlx-community/bge-small-en-v1.5-bf16
+export REDE_PYTHON=~/.local/share/rede/venv/bin/python
+```
+
+List the folders under the root whose sessions and `plan.md` ideas `rede` may read, `.` for the root
+itself, in `watch-scope.json` in the state folder:
+
+```sh
+echo '{"sources": [".", "web", "api"]}' > ~/.local/state/rede/watch-scope.json
+```
+
+Then replay past ACs. Each run reads the transcripts and plans again and embeds them on the Mac, so it
+takes a while; it prints how many chunks it embedded and how long it took:
+
+```sh
+rede backtest
+rede backtest --cases held-out.json --judge --max-calls 10
+```
+
+`arch.md` describes the cases file.
+
+### Live pilot
+
+Use the same offline model, root and allowed sources as the backtest. Open `rede watch`
+in a private terminal. A question appears there only while its plan is waiting for
+approval. Close its ID with `rede close W-ID useful|wrong|late REASON`. Report a miss
+with `rede missed REPO/gavel/acN-plan.md SOURCE "what the other session knew"`.
+Inspect outcomes with `rede log`.
+
+Register the events below in Claude Code settings and in the Codex user hooks file.
+Use the absolute path to your built rede for each command. Set `REDE_ROOT`,
+`REDE_STATE` and `REDE_PYTHON` consistently for the terminal and both clients.
+Use `rede hook claude` for Claude and `rede hook codex` for Codex. For example:
+
+```json
+{"hooks":{
+  "SessionStart":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
+  "PostToolUse":[{"matcher":"apply_patch","hooks":[{"type":"command","command":"rede hook codex"}]}],
+  "Stop":[{"hooks":[{"type":"command","command":"rede hook codex"}]}],
+  "SessionEnd":[{"hooks":[{"type":"command","command":"rede hook codex"}]}]
+}}
+```
+
+For Claude use the matcher `Write|Edit|MultiEdit`. Review and trust your own hooks in
+the client. Remove these hook entries to disable the pilot. The private live store
+retains current plan ideas and 30 days of messages and versions within 256 MiB.
+After a week, review timely useful notices, late or wrong notices, skips and misses.
+
+## Upgrade from v0.1
 
 Version 0.1 ran a background host. Before you install this version, read the process ID in `host.pid` in the
 state folder, check with `ps -p PID -o command=` that it is a running `rede serve`, stop it with
@@ -68,13 +127,34 @@ Commands
     directly under the root, that this session has not seen. Record them as seen in
     the state folder. Print nothing when there is nothing new.
 
+  watch
+    Stream private plan questions while allowed sessions are running.
+
+  hook claude|codex
+    Accept a client lifecycle event on stdin. Hooks never send text to a session.
+
+  watch-service
+    Serve live hooks until the last client exits. Hooks normally start this service.
+
+  missed PLAN SOURCE EVIDENCE
+    Record a connection that the watcher missed for a plan under the root.
+
   close ID useful|wrong REASON
     Close note ID as useful or wrong, with REASON. Write the note and the log in
-    the state folder.
+    the state folder. Watcher IDs begin with W- and also accept late.
 
   log
     Print the counts of events, calls, notes and closes, and the spend. Change no
     files.
+
+  backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
+    Read the user's messages in Claude and Codex sessions, and each plan.md idea,
+    from the sources that watch-scope.json in the state folder lists, into an
+    in-memory index of local embeddings. Rebuild past AC versions from the same
+    transcripts and print, for each, the goals known when it was written that
+    score at or above the threshold. With --judge, make read-only Claude calls
+    that ask whether an AC misses an earlier goal. Write only the log in the
+    state folder.
 
   help
     Print this help. Change no files.
@@ -84,6 +164,10 @@ Commands
 
 Options
   -a, --all                  Print every open note, seen or not.
+  --transcripts DIR          Also read the transcripts in DIR, such as an archive.
+  --cases FILE               Score only the labeled AC versions FILE lists.
+  --judge                    Judge each version with a candidate.
+  --max-calls N              Make at most N judge calls (default 5).
   -v, --version              Print the version. Change no files.
   -h, -?, --help             Print this help. Change no files.
 
@@ -94,12 +178,19 @@ Environment
                              ~/.local/state/rede).
   REDE_SESSION               The session that reads notes (default
                              $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID).
+  REDE_PYTHON                The venv python that runs the embedding model.
+  REDE_EMBED_MODEL           The embedding model (default
+                             mlx-community/bge-small-en-v1.5-bf16).
+  REDE_MATCH_MIN             The score threshold (default 0.80).
+  REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 
 Examples
   rede event gavel v0.67.0
   rede notes
   rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
   rede log
+  rede backtest
+  rede backtest --cases held-out.json --judge --max-calls 10
 ```
 
 A session in a sandbox that cannot write the state folder, such as Codex's, still reads its notes, but

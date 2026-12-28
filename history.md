@@ -4,6 +4,20 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.3.0
+
+Decisions:
+
+- Replay rebuilds its index from the supplied evidence so each run can report gaps. The live watcher saves goals and plan versions for reuse.
+- Show a cited question in a private terminal while a plan can still change. The user keeps control of the decision and each session.
+- Limit observation to allowed sources and share the judge budget with release events to bound spending.
+
+Risks:
+
+- A finished Codex turn without a folder can stall judging. Excluded text can reach the chunk limit before its folder is known.
+- A late Codex prompt can hide a plan question. Indexes from earlier development builds can omit goals.
+- The final client rerun, remaining watcher coverage and held-out replay scoring are deferred so ordinary use can guide tuning.
+
 ## v0.2.0
 
 Decisions:
@@ -33,7 +47,7 @@ Decisions:
   with one line that the next run shows them again. It runs `rede close` with approval to leave its
   sandbox. Full Codex delivery waits for a `gavel` rule.
 - The daemon, its launchd service and the `rede notes` warning when the daemon is down come in a later
-  change.
+  change. (replaced in v0.3.0)
 
 Risks:
 

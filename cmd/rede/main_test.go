@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "claude" {
 		os.Exit(fakeClaude())
 	}
+	if filepath.Base(os.Args[0]) == "embed" {
+		os.Exit(fakeEmbed())
+	}
 	if os.Getenv("REDE_TEST_ROLE") == "rede" {
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -58,7 +61,27 @@ func fakeClaude() int {
 	input := readAll(os.Stdin)
 	rec, _ := json.Marshal(fakeRecord{Args: os.Args[1:], Dir: dir, Files: files, Env: os.Environ(), Input: input})
 	log := os.Getenv("REDE_FAKE_LOG")
-	os.WriteFile(filepath.Join(log, fmt.Sprintf("call-%d.json", time.Now().UnixNano())), rec, 0o600)
+	recordPath := filepath.Join(log, fmt.Sprintf("call-%d.json", time.Now().UnixNano()))
+	if err := os.WriteFile(recordPath+".pending", rec, 0600); err != nil {
+		return 1
+	}
+	if err := os.Rename(recordPath+".pending", recordPath); err != nil {
+		return 1
+	}
+	// REDE_FAKE_WRITE=PATH=TEXT writes TEXT to PATH during the call, as a user editing a file meanwhile.
+	if pw := os.Getenv("REDE_FAKE_WRITE"); pw != "" {
+		p, text, _ := strings.Cut(pw, "=")
+		os.WriteFile(p, []byte(text), 0o600)
+	}
+	if os.Getenv("REDE_FAKE_WAIT_GATE") == "1" {
+		until := time.Now().Add(8 * time.Second)
+		for time.Now().Before(until) {
+			if _, err := os.Stat(filepath.Join(log, "judge-go")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	cost := os.Getenv("REDE_FAKE_COST")
 	if cost == "" {
 		cost = "0.25"
@@ -81,8 +104,16 @@ func fakeClaude() int {
 		return 0
 	}
 	answer := os.Getenv("REDE_FAKE_ANSWER")
+	// REDE_FAKE_ANSWER_IF limits the answer to inputs that hold its text.
+	if needle := os.Getenv("REDE_FAKE_ANSWER_IF"); needle != "" && !strings.Contains(input, needle) {
+		answer = ""
+	}
 	if answer == "" {
 		answer = `{"notes":[]}`
+		// The backtest's judge answers in its own schema.
+		if slices.ContainsFunc(os.Args, func(a string) bool { return strings.Contains(a, `"finding"`) }) {
+			answer = `{"finding":null}`
+		}
 	}
 	answer = idRef.ReplaceAllStringFunc(answer, func(m string) string {
 		want := idRef.FindStringSubmatch(m)[1]

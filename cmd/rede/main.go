@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const programVersion = "0.2.6"
+const programVersion = "0.3.0"
 
 const (
 	programName = "rede"
@@ -27,20 +27,27 @@ type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
 
-// commandFlags maps each command's accepted flag forms to their long names. Each flag is a switch.
+// commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
+// valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"event": {},
-	"notes": {"-a": "all", "--all": "all"},
-	"close": {},
-	"log":   {},
+	"event": {}, "hook": {}, "watch-service": {}, "watch": {}, "missed": {},
+	"notes":    {"-a": "all", "--all": "all"},
+	"close":    {},
+	"log":      {},
+	"backtest": {"--transcripts": "transcripts", "--cases": "cases", "--judge": "judge", "--max-calls": "max-calls"},
 }
 
-// parse splits args into the switches set and positional arguments. Flags may come anywhere.
-func parse(cmd string, args []string) (map[string]bool, []string, error) {
+// valueFlags are the flags that take the next argument as their value.
+var valueFlags = map[string]bool{"transcripts": true, "cases": true, "max-calls": true}
+
+// parse splits args into the switches set, the flag values, and positional arguments. Flags may come anywhere.
+func parse(cmd string, args []string) (map[string]bool, map[string][]string, []string, error) {
 	spec := commandFlags[cmd]
 	set := map[string]bool{}
+	vals := map[string][]string{}
 	var pos []string
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			pos = append(pos, args[i+1:]...)
 			break
@@ -49,13 +56,28 @@ func parse(cmd string, args []string) (map[string]bool, []string, error) {
 			pos = append(pos, a)
 			continue
 		}
-		name, ok := spec[a]
+		flag, inline, hasInline := strings.Cut(a, "=")
+		name, ok := spec[flag]
 		if !ok {
-			return nil, nil, usageError{fmt.Sprintf("rede %s does not take %s; see: rede help", cmd, a)}
+			return nil, nil, nil, usageError{fmt.Sprintf("rede %s does not take %s; see: rede help", cmd, flag)}
 		}
-		set[name] = true
+		if !valueFlags[name] {
+			if hasInline {
+				return nil, nil, nil, usageError{fmt.Sprintf("rede %s %s takes no value; see: rede help", cmd, flag)}
+			}
+			set[name] = true
+			continue
+		}
+		if !hasInline {
+			if i+1 >= len(args) {
+				return nil, nil, nil, usageError{fmt.Sprintf("rede %s %s needs a value; see: rede help", cmd, flag)}
+			}
+			i++
+			inline = args[i]
+		}
+		vals[name] = append(vals[name], inline)
 	}
-	return set, pos, nil
+	return set, vals, pos, nil
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -82,9 +104,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
-	set, pos, err := parse(cmd, args[1:])
+	set, vals, pos, err := parse(cmd, args[1:])
 	if err == nil {
-		err = dispatch(cmd, set, pos, stdout, stderr)
+		err = dispatch(cmd, set, vals, pos, stdout, stderr)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "rede: %v\n", err)
@@ -104,8 +126,10 @@ func want(cmd string, pos []string, n int, form string) error {
 	return nil
 }
 
-func dispatch(cmd string, set map[string]bool, pos []string, stdout, stderr io.Writer) error {
+func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []string, stdout, stderr io.Writer) error {
 	switch cmd {
+	case "hook", "watch-service", "watch", "missed":
+		return liveCommand(cmd, pos, stdout)
 	case "event":
 		if err := want(cmd, pos, 2, "REPO TAG"); err != nil {
 			return err
@@ -120,12 +144,23 @@ func dispatch(cmd string, set map[string]bool, pos []string, stdout, stderr io.W
 		if len(pos) < 3 {
 			return want(cmd, pos, 3, "ID useful|wrong REASON")
 		}
+		if strings.HasPrefix(pos[0], "W-") {
+			return liveCommand(cmd, pos, stdout)
+		}
 		return runClose(pos[0], pos[1], strings.Join(pos[2:], " "), stdout)
 	case "log":
 		if err := want(cmd, pos, 0, ""); err != nil {
 			return err
 		}
-		return runLog(stdout)
+		if err := runLog(stdout); err != nil {
+			return err
+		}
+		return liveCommand(cmd, pos, stdout)
+	case "backtest":
+		if err := want(cmd, pos, 0, "[--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]"); err != nil {
+			return err
+		}
+		return runBacktest(set, vals, stdout)
 	}
 	return nil
 }

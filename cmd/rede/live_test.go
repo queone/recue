@@ -1,0 +1,422 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/queone/rede/internal/notes"
+	"github.com/queone/rede/internal/watch"
+)
+
+type liveWorld struct {
+	*watchWorld
+	disk   watch.LiveStore
+	socket string
+	pid    int
+	stamp  string
+}
+
+func startLive(t *testing.T, options ...string) *liveWorld {
+	t.Helper()
+	w := newWatchWorld(t, ".", "alpha")
+	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
+	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), pid: os.Getpid()}
+	_, _, l.stamp = procInfo(l.pid)
+	write(t, filepath.Join(w.root, "plan.md"), "- IE1: @s98 keep manifest\n")
+	write(t, filepath.Join(w.root, "alpha", "plan.md"), "- IE1: @s99 same-repo decoy\n")
+	exe, e := os.Executable()
+	must(t, e)
+	cmd := exec.Command(exe, "watch-service")
+	cmd.Env = append(append(append([]string{}, w.env...), w.extra...), options...)
+	cmd.Env = append(cmd.Env, "REDE_TEST_ROLE=rede")
+	cmd.Dir = w.root
+	must(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); os.RemoveAll(filepath.Dir(l.socket)) })
+	until(t, func() bool { _, e := os.Stat(l.socket); return e == nil })
+	return l
+}
+func until(t *testing.T, ready func() bool) {
+	t.Helper()
+	end := time.Now().Add(12 * time.Second)
+	for time.Now().Before(end) {
+		if ready() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for live state")
+}
+func (l *liveWorld) send(id, turn, event, plan string) {
+	l.t.Helper()
+	h := watch.Hook{ID: id, Turn: turn, Cwd: filepath.Join(l.root, "alpha"), Path: filepath.Join(l.base, "synthetic.jsonl"), Event: event, Last: "Awaiting Implement."}
+	write(l.t, h.Path, fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":%q,"cwd":%q}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%q}]}}
+`, turn, h.Cwd, h.Last))
+	if event == "PostToolUse" {
+		path := "gavel/ac7-manifest.md"
+		h.Tool = "apply_patch"
+		h.ToolID = "inner"
+		h.Input, _ = json.Marshal(map[string]string{"command": "*** Begin Patch\n*** Add File: " + path + "\n+" + plan + "\n*** End Patch"})
+		h.Output, _ = json.Marshal("Exit code: 0\nSuccess. Updated the following files:\nA " + path + "\n")
+		write(l.t, filepath.Join(h.Cwd, path), plan+"\n")
+	}
+	c, e := net.DialTimeout("unix", l.socket, time.Second)
+	must(l.t, e)
+	var ack [1]byte
+	_, e = io.ReadFull(c, ack[:])
+	must(l.t, e)
+	must(l.t, json.NewEncoder(c).Encode(watch.Signal{Hook: h, Client: "codex", PID: l.pid, Process: l.stamp, At: time.Now()}))
+	_, e = io.ReadFull(c, ack[:])
+	must(l.t, e)
+	c.Close()
+}
+func (l *liveWorld) plan(turn string) {
+	l.send("a", turn, "UserPromptSubmit", "")
+	l.send("a", turn, "PostToolUse", "@ac omit manifest "+turn)
+	l.send("a", turn, "Stop", "")
+}
+
+const conflict = `REDE_FAKE_ANSWER={"finding":{"decision":"Approve this export","goal":"G1","ac_quote":"omit manifest","goal_quote":"keep manifest","gap":"the manifest would be absent","question":"Is the manifest still required?"}}`
+
+func TestPendingCodexFolderBlocksJudge(t *testing.T) {
+	t.Parallel()
+	l := startLive(t, conflict)
+	file := filepath.Join(l.codex, "sessions", "pending.jsonl")
+	header := fmt.Sprintf(`{"type":"session_meta","timestamp":%q,"payload":{"id":"pending","cwd":%q,"originator":"codex-tui","source":"cli","thread_source":"user"}}`, time.Now().Format(time.RFC3339Nano), l.root) + "\n"
+	task := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"pending"}}` + "\n"
+	word := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":"private pending goal"}}`, time.Now().Format(time.RFC3339Nano)) + "\n"
+	write(t, file, header+task+word)
+	l.plan("one")
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Counts["incomplete coverage"] > 0 })
+	d, err := l.disk.Read()
+	must(t, err)
+	if d.Incomplete == "" || len(l.calls()) != 0 {
+		t.Fatal("judged incomplete scope")
+	}
+	ctx := fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":"pending","cwd":%q}}`, filepath.Join(l.root, "excluded")) + "\n"
+	write(t, file, header+task+word+ctx)
+	l.plan("two")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
+	if len(l.calls()) != 1 || strings.Contains(l.lastInput(), "private pending goal") {
+		t.Fatal("wrong recovery or scope")
+	}
+}
+
+type interruptedTerminal int
+
+func (w interruptedTerminal) Write([]byte) (int, error) { return int(w), io.ErrClosedPipe }
+
+func TestReconnectAfterFailedTerminalWrite(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			l := startLive(t, conflict)
+			l.plan("one")
+			until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
+			p := pilot{root: l.root, state: l.state, disk: l.disk}
+			if p.show(interruptedTerminal(count)) == nil {
+				t.Fatal("terminal failure hidden")
+			}
+			var after bytes.Buffer
+			must(t, p.show(&after))
+			must(t, p.show(&after))
+			want := 0
+			if count == 0 {
+				want = 1
+			}
+			if strings.Count(after.String(), "Earlier goal (") != want || len(l.calls()) != 1 {
+				t.Fatalf("reconnect after %d bytes: %q, %d calls", count, after.String(), len(l.calls()))
+			}
+		})
+	}
+}
+
+func TestLiveQuestionAndFeedback(t *testing.T) {
+	t.Parallel()
+	l := startLive(t, conflict)
+	l.plan("one")
+	var id string
+	until(t, func() bool {
+		d, e := l.disk.Read()
+		if e != nil {
+			return false
+		}
+		for k := range d.Notices {
+			id = k
+		}
+		return id != ""
+	})
+	p := pilot{root: l.root, state: l.state, disk: l.disk}
+	var out bytes.Buffer
+	l.send("a", "one", "UserPromptSubmit", "")
+	l.send("a", "one", "PostToolUse", "@ac omit manifest one")
+	l.send("a", "one", "Stop", "")
+	must(t, p.show(&out))
+	if !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "keep manifest") {
+		t.Fatal(out.String())
+	}
+	must(t, p.show(&out))
+	if strings.Count(out.String(), id) != 1 {
+		t.Fatal("display repeated")
+	}
+	l.okW(nil, "close", id, "wrong", "already settled")
+	l.okW(nil, "missed", "alpha/gavel/ac7-manifest.md", ".", "prior evidence")
+	l.plan("two")
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Counts["no candidate"] > 0 })
+	if n := len(l.calls()); n != 1 {
+		t.Fatalf("%d calls after unchanged goal", n)
+	}
+	log := l.okW(nil, "log")
+	for _, s := range []string{"verdict=wrong", "already settled", "prior evidence", "display delay="} {
+		if !strings.Contains(log, s) {
+			t.Fatal(log)
+		}
+	}
+	if strings.Contains(l.lastInput(), "same-repo decoy") {
+		t.Fatal("own plan reached judge")
+	}
+}
+func TestLiveSilentOrRevoked(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"silence", "bad quote", "revoke", "late", "lost prompt hook"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var opts []string
+			if mode == "bad quote" {
+				opts = []string{strings.Replace(conflict, "omit manifest", "unknown quote", 1)}
+			}
+			if mode == "lost prompt hook" || mode == "late" || mode == "revoke" {
+				opts = []string{conflict, "REDE_FAKE_WAIT_GATE=1"}
+			}
+			l := startLive(t, opts...)
+			l.plan("one")
+			until(t, func() bool { return len(l.calls()) > 0 })
+			if mode == "revoke" {
+				l.scope("alpha")
+			}
+			if mode == "lost prompt hook" {
+				write(t, filepath.Join(l.base, "synthetic.jsonl"), fmt.Sprintf(`{"type":"response_item","timestamp":"%s","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Implement"}]}}`, time.Now().Format(time.RFC3339Nano))+"\n")
+			}
+			if mode == "late" {
+				l.send("a", "two", "UserPromptSubmit", "")
+				until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Opened.IsZero() })
+			}
+			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
+			until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
+			until(t, func() bool {
+				d, _ := l.disk.Read()
+				if len(d.Notices) != 0 {
+					return false
+				}
+				switch mode {
+				case "revoke":
+					for _, g := range d.Compass {
+						if g.Repo == "." {
+							return false
+						}
+					}
+					return true
+				case "late", "lost prompt hook":
+					return d.Counts["judged after close"] == 1
+				case "silence":
+					return d.Counts["no finding"] == 1
+				}
+				for k := range d.Counts {
+					if strings.Contains(k, "quote") {
+						return true
+					}
+				}
+				return false
+			})
+		})
+	}
+}
+func TestLiveClaimsAndBusyLock(t *testing.T) {
+	t.Parallel()
+	l := startLive(t)
+	store := notes.Store{Dir: l.state}
+	lock, e := store.LockEvent(time.Now())
+	must(t, e)
+	l.plan("one")
+	until(t, func() bool {
+		d, _ := l.disk.Read()
+		for k := range d.Counts {
+			if strings.Contains(k, "another rede event") {
+				return true
+			}
+		}
+		return false
+	})
+	lock.Release()
+	l.plan("two")
+	until(t, func() bool { return l.countLog(notes.KindCallEnd) == 1 })
+	l.plan("two")
+	l.send("a", "two", "Stop", "")
+	l.send("a", "three", "UserPromptSubmit", "")
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Turn == "three" })
+	if len(l.calls()) != 1 {
+		t.Fatal("duplicate call")
+	}
+}
+func TestLiveServiceLifetime(t *testing.T) {
+	t.Parallel()
+	l := startLive(t)
+	l.send("a", "1", "UserPromptSubmit", "")
+	l.send("b", "2", "UserPromptSubmit", "")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 2 })
+	l.send("a", "", "SessionEnd", "")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 1 })
+	// Make b's PID generation stale, as when the client dies without a final hook.
+	must(t, l.disk.Update(func(d *watch.LiveData) error {
+		c := d.Clients["b"]
+		c.Process = strconv.Itoa(-1)
+		d.Clients["b"] = c
+		return nil
+	}))
+	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
+}
+
+func TestLiveAndEventShareLastSlot(t *testing.T) {
+	t.Parallel()
+	l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
+	l.writeLog(19, time.Now())
+	l.plan("shared")
+	until(t, func() bool { return len(l.calls()) == 1 })
+	out, errs, code := l.run(nil, "event", "gavel", "v1.4.0")
+	if !strings.Contains(out+errs, notes.ErrBusy.Error()) {
+		t.Fatalf("event did not reach shared lock: exit %d %s%s", code, out, errs)
+	}
+	if n := l.countLog(notes.KindCallStart); n != 20 {
+		t.Fatalf("recorded %d reservations, want 20", n)
+	}
+	write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
+	until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
+	if n := len(l.calls()); n != 1 {
+		t.Fatalf("expected one shared call, got %d", n)
+	}
+}
+func TestUnscopedHookDoesNoWork(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, "alpha")
+	wh := watch.Hook{Event: "SessionStart", ID: "outside", Cwd: w.root, Path: "does-not-exist"}
+	b, e := json.Marshal(wh)
+	must(t, e)
+	p := pilot{root: w.root, state: w.state, disk: watch.LiveStore{Dir: filepath.Join(w.state, "watch")}}
+	must(t, p.hook("claude", bytes.NewReader(b)))
+	if _, e = os.Stat(p.disk.Dir); !os.IsNotExist(e) || len(w.calls()) != 0 || w.embedRuns() != 0 {
+		t.Fatal("outside hook created watcher state or started work")
+	}
+}
+
+func TestUnsafeSocketDirectory(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "socket")
+	must(t, os.Mkdir(dir, 0755))
+	must(t, os.Chmod(dir, 0755))
+	if e := privateEndpoint(filepath.Join(dir, "socket")); e == nil {
+		t.Fatal("would send hook into publicly owned namespace")
+	}
+}
+func TestLiveWithdrawnGoalBeforeDisplay(t *testing.T) {
+	t.Parallel()
+	l := startLive(t, conflict)
+	l.plan("one")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
+	write(t, filepath.Join(l.root, "plan.md"), "# No current goals\n")
+	p := pilot{root: l.root, state: l.state, disk: l.disk}
+	var out bytes.Buffer
+	must(t, p.show(&out))
+	if out.Len() != 0 {
+		t.Fatal("displayed a withdrawn idea")
+	}
+}
+func TestLiveRootMiss(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, ".")
+	w.okW(nil, "missed", "gavel/ac1-test.md", ".", "root evidence")
+	if !strings.Contains(w.okW(nil, "log"), "root evidence") {
+		t.Fatal("lost root AC miss")
+	}
+}
+
+func TestScopeRecoveryAndOfflineExpiry(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, ".")
+	w.okW(nil, "missed", "gavel/ac1-test.md", ".", "keep my feedback")
+	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
+	disk := watch.LiveStore{Dir: dir}
+	must(t, disk.Update(func(d *watch.LiveData) error {
+		d.Misses = append(d.Misses, watch.Miss{Plan: "expired", Repo: ".", Source: ".", Time: time.Now().Add(-31 * 24 * time.Hour), Evidence: "expired feedback"})
+		return nil
+	}))
+	for _, invalid := range []string{"{", "{}", "null"} {
+		write(t, filepath.Join(w.state, watch.ScopeFile), invalid)
+		_, _, code := w.run(nil, "log")
+		if code == 0 {
+			t.Fatalf("accepted scope %s", invalid)
+		}
+	}
+	w.scope(".")
+	got := w.okW(nil, "log")
+	if !strings.Contains(got, "keep my feedback") || strings.Contains(got, "expired feedback") {
+		t.Fatal(got)
+	}
+}
+func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []string{"truncated", "incomplete", "scope"} {
+		t.Run(loss, func(t *testing.T) {
+			t.Parallel()
+			l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
+			l.plan("one")
+			until(t, func() bool { return len(l.calls()) == 1 })
+			switch loss {
+			case "truncated":
+				write(t, filepath.Join(l.base, "synthetic.jsonl"), "")
+			case "incomplete":
+				must(t, l.disk.Update(func(d *watch.LiveData) error { d.Incomplete = "read failed"; return nil }))
+			case "scope":
+				write(t, filepath.Join(l.state, watch.ScopeFile), "{")
+				_, _, code := l.run(nil, "log")
+				if code == 0 {
+					t.Fatal("accepted invalid scope")
+				}
+				l.scope(".", "alpha")
+			}
+			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
+			until(t, func() bool {
+				d, _ := l.disk.Read()
+				return d.Counts["judged after close"] > 0 || d.Counts["incomplete"] > 0
+			})
+			d, e := l.disk.Read()
+			must(t, e)
+			if len(d.Notices) != 0 {
+				t.Fatal("lost proof produced notice")
+			}
+		})
+	}
+}
+
+func TestStopRefreshRedactsInvalidTranscript(t *testing.T) {
+	t.Parallel()
+	l := startLive(t)
+	l.codexSession("bad", "alpha")
+	path := filepath.Join(l.codex, "sessions", "2026", "12", "01", "rollout-bad.jsonl")
+	appendTo(t, path, `{"type":"response_item","timestamp":"private-fixture-timestamp","payload":{"type":"message","role":"user","content":"private-fixture-message"}}`+"\n")
+	l.plan("one")
+	until(t, func() bool { d, _ := l.disk.Read(); return strings.Contains(d.Incomplete, "invalid transcript record") })
+	got := l.okW(nil, "log")
+	if !strings.Contains(got, "invalid transcript record") || strings.Contains(got, "private-fixture") || len(l.calls()) != 0 {
+		t.Fatal("unexpected ingestion diagnostic or judge call")
+	}
+}

@@ -1,0 +1,870 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/queone/rede/internal/embed"
+	"github.com/queone/rede/internal/notes"
+	"github.com/queone/rede/internal/watch"
+)
+
+type pilot struct {
+	setup
+	disk   watch.LiveStore
+	socket string
+}
+
+func liveSetup() (pilot, error) {
+	ws, e := watchSetup()
+	if e != nil {
+		return pilot{}, e
+	}
+	dir := filepath.Join(ws.state, "watch", notes.RootKey(ws.root))
+	// macOS sockaddr_un has a short path field. The digest also distinguishes isolated state homes.
+	endpoint := filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock")
+	return pilot{ws, watch.LiveStore{Dir: dir}, endpoint}, nil
+}
+func (p pilot) scope() (watch.Scope, error) {
+	scope, err := watch.LoadScope(p.state)
+	if err != nil && p.disk.Paused() == "" {
+		if _, existing := os.Stat(filepath.Join(p.disk.Dir, "current")); existing == nil {
+			if pauseErr := p.disk.Pause("scope", errors.New("scope unavailable")); pauseErr != nil {
+				return scope, errors.Join(err, pauseErr)
+			}
+		}
+	}
+	return scope, err
+}
+func procInfo(pid int) (parent int, name, stamp string) {
+	out, e := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "ppid=,lstart=,comm=").Output()
+	if e != nil {
+		return
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 7 {
+		return
+	}
+	parent, _ = strconv.Atoi(fields[0])
+	stamp = strings.Join(fields[1:6], " ")
+	name = filepath.Base(strings.Join(fields[6:], " "))
+	return
+}
+func clientProcess(client string) (int, string) {
+	for pid := os.Getppid(); pid > 1; {
+		parent, name, stamp := procInfo(pid)
+		if name == client || strings.HasPrefix(name, client+"-") {
+			return pid, stamp
+		}
+		if parent == pid {
+			break
+		}
+		pid = parent
+	}
+	return 0, ""
+}
+func alive(c watch.Client) bool {
+	if c.PID < 2 || c.Process == "" {
+		return false
+	}
+	_, _, stamp := procInfo(c.PID)
+	return stamp == c.Process
+}
+
+func (p pilot) hook(client string, reader io.Reader) error {
+	if client != "claude" && client != "codex" {
+		return usageError{"usage: rede hook claude|codex"}
+	}
+	scope, e := p.scope()
+	if errors.Is(e, watch.ErrNoScope) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var h watch.Hook
+	if e = json.NewDecoder(io.LimitReader(reader, 8<<20)).Decode(&h); e != nil {
+		return e
+	}
+	if !scope.Allows(watch.RepoOf(p.root, h.Cwd)) || h.ID == "" || h.Nested || h.Remote {
+		return nil
+	}
+	pid, stamp := clientProcess(client)
+	if pid == 0 {
+		return nil
+	}
+	c, id, cwd, identityErr := watch.Identity(h.Path)
+	if identityErr != nil || c != client || id != h.ID || watch.RepoOf(p.root, cwd) != watch.RepoOf(p.root, h.Cwd) {
+		// A later hook can admit the session after its header is available.
+		return nil
+	}
+	sig := watch.Signal{Hook: h, Client: client, PID: pid, Process: stamp, At: time.Now()}
+	if err := privateEndpoint(p.socket); err != nil {
+		return err
+	}
+	// The service greets only after accept. A listener that is shutting down may still
+	// accept a kernel-level connect; it cannot acknowledge an event it never read.
+	until := time.Now().Add(time.Second)
+	var lastErr error
+	var launch time.Time
+	for time.Now().Before(until) {
+		con, e := net.DialTimeout("unix", p.socket, 60*time.Millisecond)
+		if e == nil {
+			con.SetDeadline(until)
+			var ready [1]byte
+			if _, e = io.ReadFull(con, ready[:]); e == nil && ready[0] == 1 {
+				if e = json.NewEncoder(con).Encode(sig); e == nil {
+					_, e = io.ReadFull(con, ready[:])
+					if e == nil && ready[0] == 1 {
+						con.Close()
+						return nil
+					}
+				}
+			}
+			con.Close()
+		}
+		lastErr = e
+		if h.Event == "SessionEnd" {
+			return nil
+		}
+		if time.Since(launch) > 250*time.Millisecond {
+			exe, e := os.Executable()
+			if e != nil {
+				return e
+			}
+			cmd := exec.Command(exe, "watch-service")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if e = cmd.Start(); e != nil {
+				return e
+			}
+			_ = cmd.Process.Release()
+			launch = time.Now()
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	err := fmt.Errorf("watcher did not acknowledge %s: %v", h.Event, lastErr)
+	_ = p.disk.Pause(watch.RepoOf(p.root, h.Cwd), err)
+	return err
+}
+
+func privateEndpoint(socket string) error {
+	dir := filepath.Dir(socket)
+	if e := os.Mkdir(dir, 0700); e != nil && !errors.Is(e, os.ErrExist) {
+		return e
+	}
+	st, e := os.Lstat(dir)
+	if e != nil {
+		return e
+	}
+	if !st.IsDir() || st.Mode().Perm() != 0700 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+		return errors.New("watcher socket directory must be private and owned by the user")
+	}
+	st, e = os.Lstat(socket)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if st.Mode()&os.ModeSocket == 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+		return errors.New("watcher endpoint is not the user's socket")
+	}
+	return nil
+}
+
+type runner struct {
+	pilot
+	lock sync.Mutex
+	jobs atomic.Int32
+}
+
+func (p pilot) serve() error {
+	if s, e := p.scope(); e != nil || len(s.Sources) == 0 {
+		return e
+	}
+	if e := os.MkdirAll(p.disk.Dir, 0700); e != nil {
+		return e
+	}
+	sockDir := filepath.Dir(p.socket)
+	if err := privateEndpoint(p.socket); err != nil {
+		return err
+	}
+	f, e := os.OpenFile(filepath.Join(sockDir, "owner"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		if errors.Is(e, syscall.EWOULDBLOCK) {
+			return nil
+		}
+		return e
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = os.Remove(p.socket)
+	listener, e := net.ListenUnix("unix", &net.UnixAddr{Name: p.socket, Net: "unix"})
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	r := runner{pilot: p}
+	// A previous process's open stops cannot be used to publish a result.
+	if e = p.disk.Update(func(d *watch.LiveData) error {
+		for id, c := range d.Clients {
+			d.End(id, time.Now())
+			if alive(c) {
+				c.Pending = ""
+				c.WriteHash = ""
+				c.Writes = nil
+				c.Opened = time.Time{}
+				d.Clients[id] = c
+			}
+		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	last := time.Now()
+	var lastCheck time.Time
+	lastExpiry := time.Time{}
+	scopeKey := ""
+	lastGeneration := ""
+	var observedClients map[string]watch.Client
+	for {
+		listener.SetDeadline(time.Now().Add(250 * time.Millisecond))
+		con, e := listener.Accept()
+		if e == nil {
+			con.SetDeadline(time.Now().Add(time.Second))
+			_, _ = con.Write([]byte{1})
+			var sig watch.Signal
+			e = json.NewDecoder(io.LimitReader(con, 8<<20)).Decode(&sig)
+			if e == nil {
+				if err := r.observe(sig); err != nil {
+					_ = p.disk.Pause(watch.RepoOf(p.root, sig.Hook.Cwd), err)
+					fmt.Fprintln(os.Stderr, err)
+				}
+				last = time.Now()
+				_, _ = con.Write([]byte{1})
+			}
+			con.Close()
+		} else if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
+			return e
+		}
+		if time.Since(lastCheck) < time.Second {
+			continue
+		}
+		lastCheck = time.Now()
+		scope, e := p.scope()
+		if e != nil {
+			// An unreadable file suspends access. Only a valid scope may purge data.
+			if scopeKey != "invalid" {
+				if err := p.disk.Update(func(d *watch.LiveData) error {
+					d.SkipOpen(time.Now(), "scope unavailable")
+					d.Incomplete = "scope unavailable"
+					return nil
+				}); err != nil {
+					return err
+				}
+				scopeKey = "invalid"
+			}
+			if r.jobs.Load() == 0 {
+				return nil
+			}
+			continue
+		}
+		key := strings.Join(scope.Sources, "\x00")
+		gen, e := os.ReadFile(filepath.Join(p.disk.Dir, "current"))
+		if e != nil {
+			return e
+		}
+		if string(gen) != lastGeneration {
+			d, e := p.disk.Read()
+			if e != nil {
+				return e
+			}
+			observedClients = d.Clients
+			lastGeneration = string(gen)
+		}
+		var dead []string
+		for id, c := range observedClients {
+			if !scope.Allows(c.Repo) || !alive(c) {
+				dead = append(dead, id)
+			}
+		}
+		if key != scopeKey || len(dead) > 0 || time.Since(lastExpiry) >= time.Minute {
+			lastExpiry = time.Now()
+			if e = p.disk.Update(func(d *watch.LiveData) error {
+				for _, id := range dead {
+					d.End(id, time.Now())
+				}
+				d.Expire(scope, time.Now())
+				return nil
+			}); e != nil {
+				return e
+			}
+			scopeKey = key
+		}
+		if len(observedClients) == len(dead) && time.Since(last) > 2*time.Second && r.jobs.Load() == 0 {
+			break
+		}
+	}
+
+	return nil
+}
+func (r *runner) observe(sig watch.Signal) error {
+	scope, e := r.scope()
+	if e != nil {
+		return e
+	}
+	if r.disk.Paused() != "" {
+		if sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
+			return nil
+		}
+		if e = r.disk.Recover(scope, time.Now()); e != nil {
+			return e
+		}
+	}
+	var v *watch.Version
+	e = r.disk.Update(func(d *watch.LiveData) error {
+		d.Expire(scope, time.Now())
+		var err error
+		v, err = d.Observe(r.root, scope, sig)
+		return err
+	})
+	if e != nil {
+		return e
+	}
+	if v != nil || sig.Hook.Event == "SessionStart" || sig.Hook.Event == "Stop" {
+		r.jobs.Add(1)
+		go func() {
+			defer r.jobs.Add(-1)
+
+			if e := r.work(v); e != nil {
+				reason := fmt.Errorf("%s: %w", watch.RepoOf(r.root, sig.Hook.Cwd), e)
+				_ = r.disk.Pause(watch.RepoOf(r.root, sig.Hook.Cwd), e)
+				_ = r.disk.Update(func(d *watch.LiveData) error {
+					d.SkipOpen(time.Now(), "incomplete coverage")
+					d.Incomplete = reason.Error()
+					d.Counts["incomplete"]++
+					return nil
+				})
+			}
+		}()
+	}
+	return nil
+}
+func (r *runner) work(v *watch.Version) error {
+	r.lock.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			r.lock.Unlock()
+		}
+	}()
+	start := time.Now()
+	scope, e := r.scope()
+	if e != nil {
+		return e
+	}
+	snap, e := r.disk.Read()
+	if e != nil {
+		return e
+	}
+	if v != nil && !snap.Open(*v) {
+		return nil
+	}
+	var stopKey string
+	if v != nil {
+		stopKey = watch.StopID(v.Session, snap.Clients[v.Session].Opened)
+	}
+	emb, e := embed.FromEnv()
+	if e != nil {
+		return e
+	}
+	if proc, ok := emb.(embed.Proc); ok {
+		proc.Timeout = 2 * time.Minute
+		emb = proc
+	}
+	// A verified stop reconciles its path against a fresh transcript. Publishing
+	// a snapshot taken before that decision would restore the evidence it removed.
+	var idx watch.LiveData
+	for {
+		idx, e = watch.Refresh(snap, r.root, r.claudeHome, r.codexHome, scope, emb, start)
+		if e != nil {
+			return e
+		}
+		e = r.disk.Update(func(d *watch.LiveData) error {
+			now, e := r.scope()
+			if e != nil {
+				return e
+			}
+			if !slices.Equal(scope.Sources, now.Sources) {
+				return errors.New("scope changed during catch-up")
+			}
+			d.SourcePaths = idx.SourcePaths
+			d.Compass, d.Positions, d.SourceHashes, d.Info = idx.Compass, idx.Positions, idx.SourceHashes, idx.Info
+			d.Catchup = time.Since(start)
+			if err := d.PublishTrail(idx, r.root, time.Now()); err != nil {
+				return err
+			}
+			d.SourceDirs, d.SourceTurns = idx.SourceDirs, idx.SourceTurns
+			d.Incomplete = idx.Incomplete
+			return nil
+		})
+		if !errors.Is(e, watch.ErrStaleRefresh) {
+			break
+		}
+		snap, e = r.disk.Read()
+		if e != nil || v != nil && !snap.Open(*v) {
+			return e
+		}
+	}
+	r.lock.Unlock()
+	locked = false
+	if e != nil || v == nil {
+		return e
+	}
+	if idx.Incomplete != "" {
+		return r.stopOutcome(stopKey, "incomplete coverage")
+	}
+	windows, e := watch.VersionVectors(idx, *v, scope, emb)
+	if e != nil {
+		return e
+	}
+	if e = r.disk.Update(func(d *watch.LiveData) error {
+		current, err := r.scope()
+		if err != nil {
+			return err
+		}
+		if !current.Allows(v.Repo) || !d.Open(*v) {
+			return errClosed
+		}
+		for i := len(d.Trail) - 1; i >= 0; i-- {
+			record := &d.Trail[i]
+			if record.AC == v.AC && record.Session == v.Session && record.ToolID == v.ToolID && record.Time.Equal(v.Time) && record.Text == v.Text {
+				record.Model = idx.Info
+				record.Vectors = windows
+				break
+			}
+		}
+		return nil
+	}); errors.Is(e, errClosed) {
+		return nil
+	} else if e != nil {
+		return e
+	}
+	// Older state may contain a goal whose turn folder was never verified.
+	// Preserve that history but keep it out of retrieval until its source is reread.
+	eligible := make([]watch.Entry, 0, len(idx.Compass))
+	for _, goal := range idx.Compass {
+		_, scoped := idx.SourceTurns[goal.Repo+"\x00"+goal.Session]
+		if goal.Kind != watch.KindMessage || scoped {
+			eligible = append(eligible, goal)
+		}
+	}
+	sent := watch.Match(eligible, scope, *v, windows, watch.MatchMin())
+	snap, e = r.disk.Read()
+	if e != nil {
+		return e
+	}
+	sent = slices.DeleteFunc(sent, func(sc watch.Scored) bool {
+		return snap.AlreadyOffered(v.AC, *sc.Entry)
+	})
+	if len(sent) == 0 {
+		return r.stopOutcome(stopKey, "no candidate")
+	}
+	var refs []watch.GoalRef
+	var evidence []string
+	for _, s := range sent {
+		refs = append(refs, watch.Ref(*s.Entry))
+		evidence = append(evidence, s.Entry.ID)
+	}
+	key := notes.RootKey(strings.Join(append([]string{v.AC, v.Text}, evidence...), "\x00"))
+	claim := func() error {
+		return r.disk.Update(func(d *watch.LiveData) error {
+			allowed, e := r.scope()
+			if e != nil {
+				return e
+			}
+			if d.Incomplete != "" || r.disk.Paused() != "" || !d.GoalsCurrent(refs, r.root, allowed) || !allowed.Allows(v.Repo) || !d.Open(*v) || !watch.StillCurrent(r.root, *v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) || !alive(d.Clients[v.Session]) {
+				return errClosed
+			}
+			for _, sc := range sent {
+				if !allowed.Allows(sc.Entry.Repo) {
+					return errClosed
+				}
+			}
+			stop, exists := d.Stops[stopKey]
+			if !exists || stop.Reserved || !stop.Closed.IsZero() {
+				return errClosed
+			}
+			if _, ok := d.Claims[key]; ok {
+				return errClosed
+			}
+			stop.Reserved = true
+			d.Stops[stopKey] = stop
+			d.Claims[key] = time.Now()
+			return nil
+		})
+	}
+	f, why, ok, e := judgeWith(r.store, r.root, *v, sent, "watch", claim)
+	if e != nil {
+		if errors.Is(e, errClosed) {
+			return nil
+		}
+		return r.stopOutcome(stopKey, "skipped: "+e.Error())
+	}
+	return r.disk.Update(func(d *watch.LiveData) error {
+		allowed, e := r.scope()
+		if e != nil {
+			return e
+		}
+		for _, s := range sent {
+			if !allowed.Allows(s.Entry.Repo) {
+				d.Expire(allowed, time.Now())
+				return nil
+			}
+		}
+		if !d.GoalsCurrent(refs, r.root, allowed) {
+			if st, ok := d.Stops[stopKey]; ok {
+				st.Judged = time.Now()
+				st.Outcome = "goal changed"
+				d.Stops[stopKey] = st
+			}
+			d.Counts["goal changed"]++
+			return nil
+		}
+		if d.Incomplete != "" || r.disk.Paused() != "" || !d.Open(*v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) || !watch.StillCurrent(r.root, *v) || !allowed.Allows(v.Repo) {
+			if st, ok := d.Stops[stopKey]; ok {
+				st.Judged = time.Now()
+				st.Outcome = "judged after close"
+				d.Stops[stopKey] = st
+			}
+			d.Counts["judged after close"]++
+			return nil
+		}
+		if st, has := d.Stops[stopKey]; has {
+			st.Judged = time.Now()
+			st.Outcome = why
+			d.Stops[stopKey] = st
+		}
+		if !ok || f == nil {
+			d.Counts[why]++
+			return nil
+		}
+		id := "W-" + key
+		d.Notices[id] = watch.Notice{Dependencies: refs, ID: id, AC: v.AC, Repo: v.Repo, Session: v.Session, GoalRepo: f.Goal.Repo, Origin: f.Goal.Goal(), Wording: f.Goal.Hash, Decision: f.Decision, Effect: f.Gap, Question: f.Question, PlanQuote: f.ACQuote, GoalQuote: f.GoalQuote, Source: f.Goal.Source(), Write: v.Time, Opened: d.Clients[v.Session].Opened}
+		return nil
+	})
+}
+
+var errClosed = errors.New("stop closed or already reserved")
+
+func (r *runner) stopOutcome(stop, outcome string) error {
+	return r.disk.Update(func(d *watch.LiveData) error {
+		d.Counts[outcome]++
+		if st, ok := d.Stops[stop]; ok {
+			st.Outcome = outcome
+			d.Stops[stop] = st
+		}
+		return nil
+	})
+}
+
+// An offline scope edit takes effect on the next reader, even if no client is alive
+// to start the daemon. A missing or invalid scope revokes all access.
+func (p pilot) reconcile() error {
+	if _, e := os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	err := p.disk.Update(func(d *watch.LiveData) error {
+		s, e := p.scope()
+		if e != nil {
+			return e
+		}
+
+		d.Expire(s, time.Now())
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
+}
+
+func (p pilot) display(w io.Writer) error {
+	var previous string
+	var priorScope string
+	for {
+		s, scopeErr := p.scope()
+		if scopeErr != nil {
+			previous = ""
+			priorScope = ""
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		scopeKey := strings.Join(s.Sources, "\x00")
+		if scopeKey != priorScope {
+			if e := p.reconcile(); e != nil {
+				if _, scopeErr := p.scope(); scopeErr != nil {
+					continue
+				}
+				return e
+			}
+			priorScope = scopeKey
+		}
+
+		b, e := os.ReadFile(filepath.Join(p.disk.Dir, "current"))
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		if e == nil && string(b) != previous {
+			if err := p.show(w); err != nil {
+				if _, scopeErr := p.scope(); scopeErr != nil {
+					continue
+				}
+				return err
+			}
+			previous = string(b)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+var errUnchanged = errors.New("unchanged")
+
+func (p pilot) show(w io.Writer) error {
+	if _, e := os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	for {
+		var id string
+		var offer watch.Notice
+		var reserved time.Time
+		err := p.disk.Update(func(d *watch.LiveData) error {
+			scope, e := p.scope()
+			if e != nil {
+				return e
+			}
+			for key, n := range d.Notices {
+				if !n.Offered.IsZero() || !eligible(p, *d, scope, n) {
+					continue
+				}
+				reserved = time.Now()
+				if !d.ReserveNotice(n, reserved) {
+					continue
+				}
+				id = key
+				offer = n
+				return nil
+			}
+			return errUnchanged
+		})
+		if errors.Is(err, errUnchanged) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		release := func(cause error) error {
+			return errors.Join(cause, p.disk.Update(func(d *watch.LiveData) error {
+				d.ReleaseUnwritten(offer, reserved)
+				return nil
+			}))
+		}
+		d, e := p.disk.Read()
+		if e != nil {
+			return release(e)
+		}
+		n, ok := d.Notices[id]
+		scope, e := p.scope()
+		if e != nil {
+			return release(e)
+		}
+		if !ok || !eligible(p, d, scope, n) {
+			return release(nil)
+		}
+		message := fmt.Sprintf("%s  %s\nDecision: %s\n%s\n%s\nPlan (%s): %q\nEarlier goal (%s): %q\n", id, n.AC, n.Decision, n.Question, n.Effect, n.Write.Local().Format(time.DateTime), n.PlanQuote, n.Source, n.GoalQuote)
+		written, e := io.WriteString(w, message)
+		if e == nil && written != len(message) {
+			e = io.ErrShortWrite
+		}
+		if e != nil && written == 0 {
+			return release(e)
+		}
+		if e != nil {
+			return e
+		}
+		if e = p.disk.Update(func(d *watch.LiveData) error {
+			if n, ok := d.Notices[id]; ok {
+				n.Displayed = time.Now()
+				d.Notices[id] = n
+			}
+			d.Counts["displayed"]++
+			return nil
+		}); e != nil {
+			return e
+		}
+	}
+}
+func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool {
+	c, ok := d.Clients[n.Session]
+	return d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && ok && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && alive(c) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
+}
+
+func liveCommand(cmd string, pos []string, stdout io.Writer) error {
+	p, e := liveSetup()
+	if e != nil {
+		return e
+	}
+	if cmd != "hook" && cmd != "watch-service" {
+		if e = p.reconcile(); e != nil {
+			return e
+		}
+	}
+	switch cmd {
+	case "hook":
+		if e = want(cmd, pos, 1, "claude|codex"); e != nil {
+			return e
+		}
+		return p.hook(pos[0], os.Stdin)
+	case "watch-service":
+		if e = want(cmd, pos, 0, ""); e != nil {
+			return e
+		}
+		return p.serve()
+	case "watch":
+		if e = want(cmd, pos, 0, ""); e != nil {
+			return e
+		}
+		if _, e = p.scope(); e != nil {
+			return e
+		}
+		return p.display(stdout)
+	case "missed":
+		if len(pos) < 3 {
+			return usageError{"usage: rede missed PLAN SOURCE EVIDENCE"}
+		}
+		scope, e := p.scope()
+		if e != nil {
+			return e
+		}
+		if !scope.Allows(pos[1]) {
+			return errors.New("evidence source is outside watch scope")
+		}
+		plan := filepath.Clean(pos[0])
+		repo, isPlan := watch.PlanRepo(plan)
+		if !isPlan || !scope.Allows(repo) {
+			return errors.New("plan is outside watch scope")
+		}
+		return p.disk.Update(func(d *watch.LiveData) error {
+			d.Misses = append(d.Misses, watch.Miss{Plan: plan, Repo: repo, Source: pos[1], Evidence: strings.Join(pos[2:], " "), Time: time.Now()})
+			d.Counts["missed"]++
+			return nil
+		})
+	case "close":
+		if !slices.Contains([]string{"useful", "wrong", "late"}, pos[1]) {
+			return usageError{"usage: rede close W-ID useful|wrong|late REASON"}
+		}
+		return p.disk.Update(func(d *watch.LiveData) error {
+			n, ok := d.Notices[pos[0]]
+			if !ok {
+				return errors.New("unknown watcher notice")
+			}
+			scope, e := p.scope()
+			if e != nil {
+				return e
+			}
+			if !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) {
+				return errors.New("notice outside current scope")
+			}
+			if n.Verdict != "" {
+				return errors.New("watcher notice already has a verdict")
+			}
+			n.Verdict = pos[1]
+			n.Reason = strings.Join(pos[2:], " ")
+			d.Notices[n.ID] = n
+			d.Counts[n.Verdict]++
+			return nil
+		})
+	case "log":
+		if _, e = os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		d, e := p.disk.Read()
+		if e != nil {
+			return e
+		}
+		fmt.Fprintf(stdout, "watcher: %d compass chunks, %d trail versions\n", len(d.Compass), len(d.Trail))
+		fmt.Fprintf(stdout, "latest catch-up: %s\n", d.Catchup.Round(time.Millisecond))
+		if gap := p.disk.Paused(); gap != "" {
+			fmt.Fprintln(stdout, "ingestion paused:", gap)
+		}
+		if d.Incomplete != "" {
+			fmt.Fprintln(stdout, "incomplete coverage:", d.Incomplete)
+		}
+		var keys []string
+		for k := range d.Counts {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			fmt.Fprintf(stdout, "%s: %d\n", k, d.Counts[k])
+		}
+		scope, e := p.scope()
+		if e != nil {
+			return e
+		}
+		for _, n := range d.Notices {
+			if !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) {
+				continue
+			}
+			verdict := n.Verdict
+			if verdict == "" {
+				verdict = "unknown"
+			}
+			fmt.Fprintf(stdout, "%s %s verdict=%s opened=%s", n.ID, n.AC, verdict, n.Opened.Local().Format(time.DateTime))
+			if !n.Displayed.IsZero() {
+				fmt.Fprintf(stdout, " display delay=%s", n.Displayed.Sub(n.Opened).Round(time.Millisecond))
+			}
+			if !n.Closed.IsZero() {
+				fmt.Fprintf(stdout, " closed=%s", n.Closed.Local().Format(time.DateTime))
+			}
+			if n.Reason != "" {
+				fmt.Fprintf(stdout, " reason=%q", n.Reason)
+			}
+			fmt.Fprintln(stdout)
+		}
+		for _, st := range d.Stops {
+			if scope.Allows(st.Repo) && st.Outcome != "" {
+				fmt.Fprintf(stdout, "%s %s opened=%s", st.AC, st.Outcome, st.Opened.Local().Format(time.DateTime))
+				if !st.Closed.IsZero() {
+					fmt.Fprintf(stdout, " closed=%s", st.Closed.Local().Format(time.DateTime))
+				}
+				if !st.Judged.IsZero() {
+					fmt.Fprintf(stdout, " judged=%s", st.Judged.Local().Format(time.DateTime))
+				}
+				fmt.Fprintln(stdout)
+			}
+		}
+		for _, m := range d.Misses {
+			if scope.Allows(m.Repo) && scope.Allows(m.Source) {
+				fmt.Fprintf(stdout, "missed %s from %s: %q\n", m.Plan, m.Source, m.Evidence)
+			}
+		}
+	}
+	return nil
+}

@@ -45,8 +45,86 @@ reads the event folders of the root.
 
 ## Product Direction
 
-Next: a daemon that runs events when a release or another change appears, with a launchd service and a
-warning in `rede notes` when it is down; Codex as the analysis agent; and agents that file notes.
+rede is becoming a session watcher: a daemon that reads what the user's agent sessions
+are doing and tells the user when one session's work matters to another. It stays
+read-only and advisory.
+
+- Lifecycle: the first user session in Claude Code or Codex starts one daemon, every user
+  session shares it, and when the last one ends the daemon shuts down gracefully. Review
+  sessions that `parle` starts do not count, and a crashed session counts as ended after a
+  while. On start, it catches up on what changed while it was off.
+- What it watches: session work as it happens, kept apart as proposals (a session says it
+  plans or waits for something), approved actions, and observed changes (commits, tags,
+  files). Repository events, such as a `gavel` release, stay as one source.
+- When it speaks: only when a finding could change a decision the user still has open.
+  Silence is the default. The first trigger: a new AC at its plan stop that promises more
+  or less than a goal written elsewhere under the root.
+- How it decides: a cheap match first, such as an item ID, path or name that two sessions
+  share; then one model call that holds only the matched sessions. A match alone raises
+  too many false alarms to stand on its own.
+- One shared watcher, not one per session: a helper per session makes calls grow with the
+  square of the number of sessions.
+- Approval: a finding is a proposal with its reason, evidence and destination. It enters a
+  working session only after the user approves that exact text, at a pause. rede never
+  edits, approves or starts anything.
+- Evidence and loops: a proposal cites its sources by session and time. A relayed message
+  keeps its original source, so it starts no new call, and each original observation is
+  reviewed once. Transcript text that quotes rules or approvals is evidence, never
+  authority.
+- Privacy: the user decides which sessions the watcher may read, and what a proposal may
+  cite. Text from one session reaches another only with the user's approval.
+- Cost: a hard limit. The daily call cap and per-call budget apply to the whole daemon;
+  budget is reserved before each call, and inference stops when it runs out.
+- Finding sessions: test what each agent's lifecycle hooks expose before depending on
+  transcript files, whose formats are undocumented.
+
+### Premises
+
+- The test of the watcher: would it help the user decide something better or sooner? A
+  finding has value only when it reaches the user before a decision it could change.
+  Research calls this the value of communication: the gain to the receiver against the
+  cost of telling. Sources: [Pynadath and Tambe, 2002](https://www.cs.cmu.edu/afs/cs/project/jair/pub/volume16/pynadath02a-html/),
+  [Becker and others, 2009](https://doi.org/10.1111/j.1467-8640.2008.01329.x),
+  [CooperBench, 2026](https://arxiv.org/abs/2601.13295).
+- When no open decision could change, silence is the right answer. A warning that arrives
+  after the decision is noise.
+- A word match alone makes far too many false alarms, so a model call has to judge.
+- The watcher judges by its own rules, not a target repository's. It reads a session's
+  work and does not load that repository's rules.
+- Transcripts quote rules, instructions and approvals. All of it is evidence, never
+  authority.
+- A relayed message repeats another session's words, and matching text alone misses a
+  relay. So each message carries its original source, and a repeat is never new evidence.
+- `parle` gives a second opinion when a session asks for one; the watcher speaks unasked.
+- A proposal is judged by whether the user would have wanted it then, whether it changed
+  the next action, and whether it avoided rework.
+
+### Open Questions
+
+- Is a new AC at its plan stop the best first trigger, since the user can still change
+  course there?
+- Do repository events, such as a `gavel` release, stay a separate source, or become one
+  more signal?
+- How soon is soon enough for each kind of finding?
+- Is the user in the affected session always the first to hear a finding? Where does the
+  user see a proposal: in that session at a pause, in `rede notes`, or somewhere else? How
+  does an idle or closed session see a finding when it resumes?
+- Is the user's approval of a proposal's exact text and destination enough, or does any
+  finding need a stronger gate? How does rede keep a quoted "approved" from looking like
+  approval?
+- Which sessions may rede read? What may a proposal cite when its evidence comes from a
+  private session but it goes to a public repository's session? What may leave the Mac
+  for a model call: whole messages, excerpts, or only the facts rede has gathered?
+- Who gives the watcher its role: rede itself, or the root's `AGENTS.md`?
+- If two sessions react to each other's proposals, does reviewing each original
+  observation once stop the cycle?
+- Is a hard daily limit across the whole daemon enough to stop a runaway loop?
+- Hooks or transcript files? Both harnesses have lifecycle hooks, and transcript formats
+  change between releases. How does rede leave out the review sessions that `parle`
+  starts? What is the least each harness must expose?
+- Should rede carry all communication between agents, or only these proposals?
+- What should rede log, so that after a few weeks the user can decide to keep it or scrap
+  it?
 
 ## Conventions
 
@@ -71,7 +149,8 @@ warning in `rede notes` when it is down; Codex as the analysis agent; and agents
   its closed notes with kind and reason.
 - Only a regular file whose real path stays inside its repository is read. A file fact names `HEAD` and its
   short commit when the file matches its `HEAD` version, else the working tree and a hash of its content.
-- `git` runs only commands that write nothing: `show`, `log`, `tag`, `diff --name-only` and `rev-parse`.
+- `git` runs only commands that write nothing: `show`, `log`, `tag`, `ls-tree`, `diff --name-only` and
+  `rev-parse`.
   Each run, `rede notes`'s lookup of its repository too, is without the caller's `GIT_*` variables, so none
   points it at another repository, and with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` and
   `GIT_NO_LAZY_FETCH=1`, so a partial clone never fetches a missing object.
@@ -146,6 +225,149 @@ warning in `rede notes` when it is down; Codex as the analysis agent; and agents
   no link at or in `events/`, and logs each event folder and each closed note that has no log line.
 - `rede log` counts events and notes from the event folders, and calls, refusals, drops and spend from the
   log. A call start with no end, or an end with no cost, counts as a call of unknown cost.
+
+### compass
+
+- `compass` is the user's direction, for the session watcher. Each `rede backtest` run builds it fresh in
+  memory from the declared inputs and writes none of it to disk.
+- Scope: `watch-scope.json` in the state folder, such as `{"sources": [".", "web"]}`, lists folder names
+  under the root, with `.` for the root itself. Without the file, `rede backtest` reads nothing and names
+  it. A transcript belongs to the source that holds its session's working folder; one outside the root, or
+  outside `sources`, gives no entry.
+- Inputs: Claude transcripts under `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`), Codex rollouts
+  under `$CODEX_HOME/sessions/` (default `~/.codex`), every `.jsonl` file under each `--transcripts` folder,
+  and each listed source's `plan.md` history. One read gives both the goals and the AC versions; Codex
+  rollouts give goals only. Every copy of a transcript is read, a live one and its archive alike, and each
+  distinct message and version counts once. Only an interactive session counts: a Claude record must say
+  `entrypoint` `cli`, and a Codex session's metadata must name the terminal client (`codex-tui` or
+  `codex_cli_rs`) or the desktop app (`Codex Desktop`), started from `cli` or `vscode`, and not as a
+  subagent. Sidechains, meta records, compaction summaries, tool results and the wrappers that a client
+  adds, such as command tags and environment blocks, give no entry.
+- Complete inputs: the run names each cause that makes its inputs incomplete: a transcript, folder or
+  `plan.md` that cannot be read; a transcript line ending in a newline that does not parse; a Claude user
+  or assistant record, or a Codex `session_meta` or `response_item` record, without a field rede reads or
+  with no content, or with content that is neither text nor a list of blocks that each hold the fields rede
+  reads; a session folder that is not an absolute path; a Codex session without its client or source, or an
+  item without its type; a line with no type; a link to a folder inside a walked folder, which is not
+  followed; a `--transcripts` path that is missing or not a folder; a listed source that is missing; and a
+  listed source whose `plan.md` history Git cannot read. Only a folder with no `.git` entry in it or above
+  its real path has no history. Blank lines, and a missing Claude `projects` folder or Codex `sessions`
+  folder, are no cause: they mean no history. A transcript whose session's folder is outside the root or `sources` is no input, so its
+  problems do not count. Every cause prints before anything else can stop the run. Other record types are read only for their time. A last line with no
+  newline is read when it parses; when it does not, it is an append still being written in a live
+  transcript, and a cause in an archive. A transcript that expired before the user archived it is unknown,
+  not a cause.
+- A message entry holds the user's own typed words, cut into chunks of at most 1,500 bytes. The agent reply
+  just before it is kept as context, cut to 2,000 characters; the judge never takes it as a goal.
+- A plan entry holds one `- IE<N>:` line of a source's `plan.md`, with its indented continuation lines.
+  Each new wording is a new entry, dated by its commit. The working tree counts as one more revision, dated
+  by the run. An idea that a revision no longer holds gets a dated withdrawal. A missing `plan.md`, or one
+  that is not a regular file inside its repository, holds no ideas. The history comes from `git rev-parse`,
+  `log`, `ls-tree` and `show`, run as in `### Facts`.
+- Embeddings: `$REDE_PYTHON`, a venv's Python, runs a script built into `rede` with the model
+  `$REDE_EMBED_MODEL`, offline, and with `-I -B`, so it neither imports from the current folder nor writes
+  bytecode. A text's vector is the model's first-token state, as BGE models specify. A text past the
+  model's 512-token limit, special tokens included, is split into token windows, each with its own vector,
+  so no words are dropped. A missing or failing Python stops the run with one error line. Each vector is
+  scaled to length 1, so a score is the cosine similarity of two texts.
+- Limit: before it embeds anything, the run counts the chunks to embed: every goal chunk, and every chunk
+  of each version it scores. At or above `REDE_BACKTEST_MAX_CHUNKS`, default 50,000, it embeds nothing and
+  says so. Each run prints the chunks it found, the chunks it embedded and its elapsed time. A run with
+  incomplete inputs, or past the limit, ends with `verdict: inconclusive` and the reason, with or without
+  `--cases`.
+
+### Live plan stops
+
+Historical replay and the live service use the same local matcher. The service keeps source
+positions, vectors and current plan ideas in compass, along with versioned AC text in
+trail. A private generation and manifest publish these together. Scope revocation removes
+derived evidence. Current plan ideas survive the 30-day message and version window.
+Staging counts toward the 256 MiB limit. A missing session header delays admission.
+A temporary scope error pauses observation and preserves feedback. A valid sources array
+authorizes pruning. The service skips stops that lose their verified transcript or evidence.
+A later verified session event can resume observation. Reads apply retention even when the
+daemon is offline. Linked plan files cannot supply another repository's direction.
+
+A successful write and a final standalone approval marker identify the decision. For
+Codex the native patch hook supplies the patch and result. For Claude the transcript
+confirms the tool result. User input closes the stop. Only the private terminal sees
+questions. A judge uses the release call ledger, budget and deadline. A notice is tied
+to its evidence, verdict and stop. Local feedback never initiates another model call.
+
+Each verified Claude write or Codex turn can open one decision. The service
+remembers that identity across restart. A late Claude write hook adds evidence
+for a future stop. It cannot close an open decision. A refresh that started
+before a new stop must read the current state again before publishing.
+Codex must supply its turn folder before the final reply. A goal that arrives
+before its folder waits at the previous checkpoint. Only goals from allowed
+turn folders enter the live search. When detailed stops expire, a small opaque
+reply key remains in the bounded store to prevent another call on replay.
+
+The service finds Claude sessions started in subfolders of allowed repositories.
+It checks required record fields before advancing a transcript checkpoint. When a
+transcript changes, the service discards versions that relied on the replaced evidence.
+The final reply anchors the stop, so input that arrives before hook processing can
+still close it. Claude must mark its reply as ending the turn. A terminal write
+that sends zero bytes releases its repeat key. Reconnect can display the question
+while its evidence is still allowed and the decision is open. A partial write counts
+as offered. A stop for an earlier turn leaves the current write pending.
+At a Claude plan stop the watcher reads the current transcript in order, starting
+with no edit base. It keeps each write hook's tool ID, path and input hash until
+the stop. Each hook needs a matching input and result. The last successful plan
+write in transcript order must match a hook and precede the turn's final reply. A user message,
+including an attachment beside a tool result, closes the decision. Each result
+has its own identity and order, including results with the same timestamp. The
+result time sets the cutoff for earlier goals. Catch-up reads draft versions only
+through the verified source checkpoint. Saved embeddings still retrieve goals.
+When stop verification fails, `rede log` counts the failed check with a fixed label.
+These counters contain no transcript text, paths or tool IDs.
+Codex plain-text goals and approvals use the same reader as replay. A missing turn
+folder leaves the last confirmed checkpoint in place.
+
+### Backtest
+
+- `rede backtest` rebuilds each AC version, `REPO/gavel/acN-*.md`, or `gavel/acN-*.md` for the root, that a
+  Claude session left at the end of a turn, from its Write, Edit and MultiEdit calls with a successful
+  result. Only an AC in a listed source, written by a listed session the user types in, is replayed. A message the user typed ends a turn. A version's time
+  is that of the result of its last write. An edit to text that the transcript does not show, such as an AC
+  begun in another session, leaves that version not rebuilt. A transcript found twice, by a link or in an
+  archive, gives each version once, rebuilt when any copy rebuilds it. Under `--cases`, only the listed
+  versions are scored.
+- Match: each chunk of the version against every entry dated before its time, leaving out the AC
+  session's own entries, its own repository's plan entries, any source no longer in `sources`, and each
+  plan wording that a later one or a withdrawal replaced by then. An entry's score is its best score over
+  every pair of windows. Entries at or above `REDE_MATCH_MIN`, default 0.80, are candidates. A goal's best chunk stands for it,
+  and the top 5 goals are sent. A message is one goal by its session, time and text.
+  Of two plan revisions with the same time, the later commit is in force.
+- Judge: the `rede event` call's flags, limits, process group and log, with its own prompt and schema: no
+  finding, or one finding that names a goal it was sent, quotes the AC, quotes the goal's own words, states
+  the gap, and asks whether the goal still holds. The cap check and the call start are one step under
+  `event.lock`; when another run holds the lock, that version is not judged, and the run goes on. Just
+  before each call, `watch-scope.json` is read again: an AC whose source, or whose writer's source, is no
+  longer listed, or a candidate whose source is no longer listed, is not sent. A finding whose goal was not sent, or whose quotes are not found word for
+  word, or that states no gap or asks no question, is dropped and logged. An answer without its
+  `finding` field is a failed call. An AC longer than
+  48 KiB is not judged. `--max-calls N`, default 5, bounds a run's calls.
+- Cases file, for `--cases`: `{"pass": {"retrieved": 0.8, "conflicts": 0.7, "agreements": 0.7}, "cases":
+  [{"ac": "web/gavel/ac12-login.md", "at": "2026-12-01T10:00:00Z", "label": "conflict", "goal": "words of
+  the right goal"}]}`. `at` names the one version written then, as the run prints it in local time, such
+  as `2026-12-01 10:00:00.000`, or in RFC 3339; to the millisecond when it has a fraction, else to the
+  second. It may be left out when the AC has one version. All three pass marks are needed, each a fraction
+  from 0 to 1. A conflict's goal words, in any case, must pick out one goal: one user message, or one
+  `plan.md` idea in any of its wordings, found in the whole text, not chunk by chunk. Words that match several stop the run before it embeds, naming the
+  case; words that match none make that case a miss. Retrieval is measured on the local top 5: the goal
+  counts as retrieved when one of the 5 entries sent belongs to it.
+- Counts cover every listed case, each over all cases of its label: one not rebuilt is a miss. A conflict
+  counts as found only when the judge names an entry of its goal; a finding on another goal is a miss. An agreement counts as
+  right when the judge stays silent or no candidate reached it; the run says how many had no candidate. A
+  failed call or a dropped finding counts as no judgment, never as silence. The run names each case
+  whose goal was not in the top 5, each missed conflict with its goal and why, each finding on another
+  goal, each false warning, and each case it could not judge.
+- A cases run without `--judge` says that its pass or fail is on retrieval only.
+- The verdict is inconclusive when the inputs are incomplete, the run passed its chunk limit, a listed case with a candidate was not judged
+  (the cap, `--max-calls`, a busy lock, a failed call, a dropped finding, an AC past the judge's
+  limit, or a source no longer listed), or
+  no conflict or no agreement reached the judge.
 
 ### Agent probe findings
 
