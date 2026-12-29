@@ -44,9 +44,9 @@ Highest IE number used: 11
     daemon. `clientProcess` in `cmd/rede/live.go` records the first ancestor named
     `codex`, which is the long-lived daemon, so a Codex session never looks ended and
     the service never exits. After every session closed, the index still held two
-    Codex clients tied to that daemon, both in the root folder. Their IDs look like
-    `parle` reviewer sessions; check whether `parle`'s Codex reviews are tracked as
-    ordinary sessions.
+    Codex clients tied to that daemon, both in the root folder. One of them was later
+    confirmed as an ordinary Codex session resumed by the user, so their IDs prove
+    nothing about `parle`. Still check whether `parle`'s Codex reviews are tracked.
   - For replay scoring, label conflicts and agreements, set pass marks before scoring,
     and calibrate on separate plans. On held-out plans, report missed goals and false
     warnings separately; count unreconstructed plans as misses and incomplete inputs

@@ -1,12 +1,18 @@
 package watch
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1138,7 +1144,7 @@ func TestLivePausedStore(t *testing.T) {
 		t.Fatal("lost gap reason")
 	}
 	s.Limit = LiveLimit
-	if e = s.Recover(Scope{Sources: []string{"work"}}, time.Now()); e != nil {
+	if e = s.Recover(Scope{Sources: []string{"work"}}, time.Now(), nil); e != nil {
 		t.Fatal(e)
 	}
 	d, _ := s.Read()
@@ -1201,4 +1207,292 @@ func TestTraceSplitsEachTransaction(t *testing.T) {
 	if text := got[0].String(); !strings.HasPrefix(text, "wait ") || !strings.Contains(text, " save ") {
 		t.Fatalf("timing text %q", text)
 	}
+}
+
+func storeWithVectors(t *testing.T, s LiveStore) [][][]float32 {
+	t.Helper()
+	vecs := [][][]float32{{{0.6, 0.8, 0}, {0, 0, 1}}, nil, {{-0.6, 0, 0.8}}}
+	at := time.Now().Add(-time.Hour)
+	goal := func(text string, v [][]float32) Entry {
+		return Entry{Kind: KindMessage, Repo: "work", Session: "s1", Time: at, Text: text, Hash: text, Vecs: v}
+	}
+	if e := s.Update(func(d *LiveData) error {
+		d.Info = embed.Pinned.Info
+		d.Compass = []Entry{goal("first goal", vecs[0]), goal("no vectors", nil), goal("last goal", vecs[2])}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	return vecs
+}
+func sameVectors(t *testing.T, d LiveData, want [][][]float32) {
+	t.Helper()
+	if len(d.Compass) != len(want) {
+		t.Fatalf("%d goals, want %d", len(d.Compass), len(want))
+	}
+	for i, e := range d.Compass {
+		if len(e.Vecs) != len(want[i]) {
+			t.Fatalf("goal %d has %d windows, want %d", i, len(e.Vecs), len(want[i]))
+		}
+		for j, v := range e.Vecs {
+			if len(v) != len(want[i][j]) {
+				t.Fatalf("goal %d window %d has %d values, want %d", i, j, len(v), len(want[i][j]))
+			}
+			for k, x := range v {
+				if math.Float32bits(x) != math.Float32bits(want[i][j][k]) {
+					t.Fatalf("goal %d window %d value %d is %v, want %v", i, j, k, x, want[i][j][k])
+				}
+			}
+		}
+	}
+}
+func segmentJSONText(t *testing.T, s LiveStore) string {
+	t.Helper()
+	name, e := os.ReadFile(filepath.Join(s.Dir, "current"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(filepath.Join(s.Dir, string(name)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !strings.HasPrefix(string(b), segmentMagic) {
+		t.Fatal("segment is not in the raw-vector layout")
+	}
+	n := binary.LittleEndian.Uint64(b[len(segmentMagic):])
+	z, e := gzip.NewReader(bytes.NewReader(b[len(segmentMagic)+8 : len(segmentMagic)+8+int(n)]))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := io.ReadAll(z)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(raw)
+}
+
+func TestSegmentKeepsGoalVectorsAsRawBytes(t *testing.T) {
+	t.Parallel()
+	s := LiveStore{Dir: t.TempDir()}
+	want := storeWithVectors(t, s)
+	text := segmentJSONText(t, s)
+	var layout struct {
+		Compass []struct{ Vecs json.RawMessage }
+		Windows []int
+		Length  int
+	}
+	if e := json.Unmarshal([]byte(text), &layout); e != nil {
+		t.Fatal(e)
+	}
+	for i, e := range layout.Compass {
+		if len(e.Vecs) != 0 && string(e.Vecs) != "null" {
+			t.Fatalf("segment JSON holds goal %d's vectors: %s", i, e.Vecs)
+		}
+	}
+	if !slices.Equal(layout.Windows, []int{2, 0, 1}) || layout.Length != 3 {
+		t.Fatalf("segment JSON lacks the vector layout: %+v", layout)
+	}
+	d, e := s.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	sameVectors(t, d, want)
+	got := Match(d.Compass, Scope{Sources: []string{"work"}}, Version{Repo: "work", Session: "s2", Time: time.Now()}, [][]float32{{-0.6, 0, 0.8}}, 0.99)
+	if len(got) != 1 || got[0].Entry.Text != "last goal" {
+		t.Fatalf("reloaded goal did not match its plan: %+v", got)
+	}
+	// Appending to one window cannot overwrite the next window's values.
+	d.Compass[0].Vecs[0] = append(d.Compass[0].Vecs[0], 9)
+	if d.Compass[0].Vecs[1][0] != 0 {
+		t.Fatal("windows share backing storage")
+	}
+	if e = s.Update(func(d *LiveData) error {
+		d.Compass[0].Vecs[1] = []float32{1}
+		return nil
+	}); e == nil || !strings.Contains(e.Error(), "differ in length") {
+		t.Fatalf("uneven vectors were saved: %v", e)
+	}
+	// The vector block is little-endian float32 in compass order: 0.6 is 0x3f19999a.
+	name, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
+	path := filepath.Join(s.Dir, string(name))
+	b, _ := os.ReadFile(path)
+	block := b[len(b)-4*3*3:]
+	if !bytes.Equal(block[:4], []byte{0x9a, 0x99, 0x19, 0x3f}) {
+		t.Fatalf("vector block starts with % x", block[:4])
+	}
+	block[5] ^= 1
+	if e = os.WriteFile(path, b, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Read(); e == nil {
+		t.Fatal("a changed vector byte loaded")
+	}
+}
+
+// Damaged vector metadata is refused without a large allocation.
+func TestDamagedSegmentMetadataIsRefused(t *testing.T) {
+	t.Parallel()
+	// Each case has an empty vector block, so the byte count alone (0 = product, after
+	// overflow where needed) would accept it and reach a huge or empty allocation.
+	for _, seg := range []segmentJSON{
+		{Windows: []int{1 << 40}, Length: 0},
+		{Windows: []int{1}, Length: 0},
+		{Windows: []int{1 << 62, 1 << 62}, Length: 1},
+		{Windows: []int{1}, Length: 1 << 62},
+	} {
+		seg.LiveData = freshLive()
+		seg.Compass = make([]Entry, len(seg.Windows))
+		var gz bytes.Buffer
+		z := gzip.NewWriter(&gz)
+		if e := json.NewEncoder(z).Encode(seg); e != nil {
+			t.Fatal(e)
+		}
+		z.Close()
+		b := []byte(segmentMagic)
+		b = binary.LittleEndian.AppendUint64(b, uint64(gz.Len()))
+		b = append(b, gz.Bytes()...)
+		d := freshLive()
+		if e := decodeSegment(b, &d); e == nil {
+			t.Fatalf("damaged metadata %v/%d loaded", seg.Windows, seg.Length)
+		}
+	}
+}
+
+func TestOldSegmentLayoutLoads(t *testing.T) {
+	t.Parallel()
+	s := LiveStore{Dir: t.TempDir()}
+	want := [][][]float32{{{0, 1}}, {{1, 0}, {0.5, 0.5}}}
+	old := freshLive()
+	old.Info = embed.Pinned.Info
+	old.Compass = []Entry{{Text: "Ask before removing the preview.", Vecs: want[0]}, {Text: "Keep the cache.", Vecs: want[1]}}
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	if e := json.NewEncoder(z).Encode(old); e != nil {
+		t.Fatal(e)
+	}
+	if e := z.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(s.Dir, "segment-old"), buf.Bytes(), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(s.Dir, "current"), []byte("segment-old"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	d, e := s.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	sameVectors(t, d, want)
+	if e = s.Update(func(*LiveData) error { return nil }); e != nil {
+		t.Fatal(e)
+	}
+	segmentJSONText(t, s)
+	if d, e = s.Read(); e != nil {
+		t.Fatal(e)
+	}
+	sameVectors(t, d, want)
+	emb := &newRuntime{seen: map[string]int{}}
+	if e = vectorize(&d, emb); e != nil || emb.count != 0 {
+		t.Fatalf("refresh after the layout change embedded %d texts: %v", emb.count, e)
+	}
+}
+
+var stopAt = time.Now().Truncate(time.Second)
+
+func recoveryFixture(t *testing.T) (LiveStore, Scope) {
+	t.Helper()
+	s := LiveStore{Dir: t.TempDir()}
+	now := stopAt
+	if e := s.Update(func(d *LiveData) error {
+		d.Clients["a"] = Client{Repo: "work", Opened: now, Turn: "1"}
+		d.Stops[StopID("a", now)] = LiveStop{Repo: "work", Session: "a", Opened: now}
+		d.Trail = []Version{{AC: "gavel/ac1.md", Repo: "work", Writer: "work", Text: "plan", Rebuilt: true, Time: now}}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	return s, Scope{Sources: []string{"work"}}
+}
+
+func TestRecoveryRecordsInOneTransaction(t *testing.T) {
+	t.Parallel()
+	s, scope := recoveryFixture(t)
+	if e := s.Pause("work", errors.New("gap")); e != nil {
+		t.Fatal(e)
+	}
+	before, _ := s.Read()
+	refused := errors.New("record failed")
+	if e := s.Recover(scope, time.Now(), func(*LiveData) error { return refused }); !errors.Is(e, refused) {
+		t.Fatalf("got %v", e)
+	}
+	after, _ := s.Read()
+	if s.Paused() == "" || after.Incomplete != before.Incomplete || len(after.Trail) != len(before.Trail) {
+		t.Fatal("a failed record committed its recovery or cleared the pause")
+	}
+	raw, _ := os.ReadFile(filepath.Join(s.Dir, "paused"))
+	n := 0
+	tracked := s
+	tracked.Trace = func(Timing) { n++ }
+	if e := tracked.Recover(scope, time.Now(), func(d *LiveData) error { d.Counts["recorded"]++; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	first, _ := s.Read()
+	if n != 1 || s.Paused() != "" || first.Counts["recorded"] != 1 || len(first.Trail) != 2 || first.Trail[1].Rebuilt || !first.Clients["a"].Opened.IsZero() {
+		t.Fatalf("recovery ran %d transactions or left state: %+v", n, first.Counts)
+	}
+	if st, ok := first.Stops[StopID("a", stopAt)]; !ok || st.Closed.IsZero() {
+		t.Fatalf("recovery lost or left open the fixture's stop: %+v", first.Stops)
+	}
+	// A crash after the commit leaves the pause; recovering again changes nothing more.
+	if e := os.WriteFile(filepath.Join(s.Dir, "paused"), raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Recover(scope, time.Now(), nil); e != nil {
+		t.Fatal(e)
+	}
+	second, _ := s.Read()
+	if s.Paused() != "" || !reflect.DeepEqual(second.Trail, first.Trail) || !reflect.DeepEqual(second.Stops, first.Stops) || !second.Clients["a"].Opened.IsZero() || second.Clients["a"].Pending != "" || len(second.Clients["a"].Writes) != 0 {
+		t.Fatal("repeated recovery reopened or added state")
+	}
+}
+
+func TestPauseDuringRecoverySurvives(t *testing.T) {
+	t.Parallel()
+	s, scope := recoveryFixture(t)
+	gap := errors.New("same reason")
+	if e := s.Pause("work", gap); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Recover(scope, time.Now(), func(*LiveData) error { return s.Pause("work", gap) }); e != nil {
+		t.Fatal(e)
+	}
+	if s.Paused() != "work: same reason" {
+		t.Fatalf("newer pause with the same reason was erased: %q", s.Paused())
+	}
+	if e := s.Recover(scope, time.Now(), nil); e != nil || s.Paused() != "" {
+		t.Fatalf("next recovery left the pause: %v %q", e, s.Paused())
+	}
+}
+
+// A window larger than the write buffer is split across flushes and reloads intact.
+func TestLargeVectorWindowRoundTrips(t *testing.T) {
+	t.Parallel()
+	s := LiveStore{Dir: t.TempDir()}
+	big := make([]float32, 40000)
+	for i := range big {
+		big[i] = float32(i) / 7
+	}
+	want := [][][]float32{{big, slices.Clone(big)}}
+	if e := s.Update(func(d *LiveData) error {
+		d.Compass = []Entry{{Text: "big", Vecs: want[0]}}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	d, e := s.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	sameVectors(t, d, want)
 }

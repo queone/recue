@@ -1,11 +1,18 @@
 package watch
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,28 +144,171 @@ func (s LiveStore) load() (LiveData, string, error) {
 	if filepath.Base(name) != name || !strings.HasPrefix(name, "segment-") {
 		return d, "", errors.New("invalid live manifest")
 	}
-	f, err := os.Open(filepath.Join(s.Dir, name))
-	if err != nil {
-		return d, name, err
-	}
-	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return d, name, err
-	}
-	defer z.Close()
-	raw, err := io.ReadAll(z)
+	b, err = os.ReadFile(filepath.Join(s.Dir, name))
 	if err != nil {
 		return d, name, err
 	}
 	d.Schema = 0
-	if err = json.Unmarshal(raw, &d); err != nil {
+	if err = decodeSegment(b, &d); err != nil {
 		return d, name, err
 	}
 	if d.Schema != 1 {
 		return d, name, fmt.Errorf("unsupported live schema %d", d.Schema)
 	}
 	return d, name, nil
+}
+
+// segmentMagic opens a segment that keeps goal vectors as raw bytes after its JSON.
+// A segment without it is gzip JSON with the vectors inline.
+const segmentMagic = "rede-seg1"
+
+// segmentJSON is the JSON part of a segment. Windows gives each compass entry's vector
+// count, in compass order, and Length the size of each vector.
+type segmentJSON struct {
+	LiveData
+	Windows []int  `json:",omitempty"`
+	Length  int    `json:",omitempty"`
+	Sum     uint32 `json:",omitempty"` // CRC-32C of the vector bytes; gzip covers only the JSON
+}
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+func decodeSegment(b []byte, d *LiveData) error {
+	if !bytes.HasPrefix(b, []byte(segmentMagic)) {
+		z, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		defer z.Close()
+		raw, err := io.ReadAll(z)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, d)
+	}
+	b = b[len(segmentMagic):]
+	if len(b) < 8 {
+		return errors.New("short live segment")
+	}
+	n := binary.LittleEndian.Uint64(b)
+	b = b[8:]
+	if n > uint64(len(b)) {
+		return errors.New("short live segment")
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b[:n]))
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	raw, err := io.ReadAll(z)
+	if err != nil {
+		return err
+	}
+	seg := segmentJSON{LiveData: *d}
+	if err = json.Unmarshal(raw, &seg); err != nil {
+		return err
+	}
+	*d = seg.LiveData
+	rest := b[n:]
+	bad := errors.New("live segment vectors do not match its goals")
+	if len(seg.Windows) != len(d.Compass) || seg.Length < 0 || seg.Length > len(rest)/4 {
+		return bad
+	}
+	total := 0
+	for _, w := range seg.Windows {
+		// Each window holds at least one float, so a count past the data is damage.
+		if w < 0 || w > len(rest)/4-total {
+			return bad
+		}
+		total += w
+	}
+	if total > 0 && seg.Length == 0 || len(rest) != total*seg.Length*4 || crc32.Checksum(rest, castagnoli) != seg.Sum {
+		return bad
+	}
+	all := make([]float32, total*seg.Length)
+	for i := range all {
+		all[i] = math.Float32frombits(binary.LittleEndian.Uint32(rest[4*i:]))
+	}
+	for i, w := range seg.Windows {
+		if w == 0 {
+			d.Compass[i].Vecs = nil
+			continue
+		}
+		vecs := make([][]float32, w)
+		for j := range vecs {
+			vecs[j], all = all[:seg.Length:seg.Length], all[seg.Length:]
+		}
+		d.Compass[i].Vecs = vecs
+	}
+	return nil
+}
+
+// encodeSegment writes d with goal vectors as raw little-endian float32 after the JSON.
+func encodeSegment(w io.WriterAt, out io.Writer, d LiveData) error {
+	seg := segmentJSON{LiveData: d, Windows: make([]int, len(d.Compass))}
+	seg.Compass = slices.Clone(d.Compass)
+	var vecs [][]float32
+	for i := range seg.Compass {
+		for _, v := range seg.Compass[i].Vecs {
+			if seg.Length == 0 {
+				seg.Length = len(v)
+			}
+			if len(v) != seg.Length || len(v) == 0 {
+				return errors.New("goal vectors differ in length")
+			}
+			vecs = append(vecs, v)
+		}
+		seg.Windows[i] = len(seg.Compass[i].Vecs)
+		seg.Compass[i].Vecs = nil
+	}
+	// Two passes over the vectors, one to checksum and one to write, keep memory bounded.
+	each := func(fn func([]byte) error) error {
+		buf := make([]byte, 0, 64<<10)
+		for _, v := range vecs {
+			for _, x := range v {
+				buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(x))
+				if len(buf) == cap(buf) {
+					if err := fn(buf); err != nil {
+						return err
+					}
+					buf = buf[:0]
+				}
+			}
+		}
+		return fn(buf)
+	}
+	_ = each(func(b []byte) error { seg.Sum = crc32.Update(seg.Sum, castagnoli, b); return nil })
+	if _, err := io.WriteString(out, segmentMagic+"\x00\x00\x00\x00\x00\x00\x00\x00"); err != nil {
+		return err
+	}
+	counted := &countingWriter{Writer: out}
+	z, err := gzip.NewWriterLevel(counted, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(z).Encode(seg); err != nil {
+		return err
+	}
+	if err = z.Close(); err != nil {
+		return err
+	}
+	var size [8]byte
+	binary.LittleEndian.PutUint64(size[:], uint64(counted.n))
+	if _, err = w.WriteAt(size[:], int64(len(segmentMagic))); err != nil {
+		return err
+	}
+	return each(func(b []byte) error { _, err := out.Write(b); return err })
+}
+
+type countingWriter struct {
+	io.Writer
+	n int64
+}
+
+func (w *countingWriter) Write(b []byte) (int, error) {
+	n, e := w.Writer.Write(b)
+	w.n += int64(n)
+	return n, e
 }
 func (s LiveStore) locked(how int, fn func(wait time.Duration) error) error {
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
@@ -187,6 +337,19 @@ func (s LiveStore) Read() (d LiveData, err error) {
 		return e
 	})
 	return
+}
+
+// flushedAt flushes buffered bytes before it writes at an offset in the file.
+type flushedAt struct {
+	f  *os.File
+	bw *bufio.Writer
+}
+
+func (w flushedAt) WriteAt(b []byte, off int64) (int, error) {
+	if err := w.bw.Flush(); err != nil {
+		return 0, err
+	}
+	return w.f.WriteAt(b, off)
 }
 
 type limitedWriter struct {
@@ -270,11 +433,13 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 				os.Remove(f.Name())
 			}
 		}()
-		z := gzip.NewWriter(&limitedWriter{f, min(limit-4096, generationMax)})
-		if err = json.NewEncoder(z).Encode(d); err != nil {
+		// The header is patched in place, so the segment needs no second pass or buffer.
+		lw := &limitedWriter{f, min(limit-4096, generationMax)}
+		bw := bufio.NewWriterSize(lw, 256<<10)
+		if err = encodeSegment(flushedAt{f, bw}, bw, d); err != nil {
 			return err
 		}
-		if err = z.Close(); err != nil {
+		if err = bw.Flush(); err != nil {
 			return err
 		}
 		if err = f.Sync(); err != nil {
@@ -409,11 +574,18 @@ func (d *LiveData) expireSources(scope Scope, now time.Time) {
 
 // Pause is outside the generation so a refused generation cannot also hide the gap.
 // Space for this bounded record is reserved by every successful publication.
+// Each pause ends with a unique token, so recovery can tell a newer pause from the
+// one it read, even when both give the same reason.
 func (s LiveStore) Pause(source string, cause error) error {
 	b := []byte(source + ": " + cause.Error())
 	if len(b) > 512 {
 		b = b[:512]
 	}
+	var token [12]byte
+	if _, e := rand.Read(token[:]); e != nil {
+		return e
+	}
+	b = append(b, pauseToken+hex.EncodeToString(token[:])...)
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
@@ -432,49 +604,99 @@ func (s LiveStore) Pause(source string, cause error) error {
 	if ce != nil {
 		return ce
 	}
-	if e = os.Rename(f.Name(), filepath.Join(s.Dir, "paused")); e != nil {
-		return e
-	}
-	return syncDir(s.Dir)
-}
-func (s LiveStore) Paused() string {
-	b, e := os.ReadFile(filepath.Join(s.Dir, "paused"))
-	if errors.Is(e, os.ErrNotExist) {
-		return ""
-	}
-	if e != nil {
-		return e.Error()
-	}
-	return string(b)
+	return s.pauseLocked(func() error {
+		if e := os.Rename(f.Name(), filepath.Join(s.Dir, "paused")); e != nil {
+			return e
+		}
+		return syncDir(s.Dir)
+	})
 }
 
-// Recover starts with no reusable open stop or patch base after an unrecorded write.
-func (s LiveStore) Recover(scope Scope, now time.Time) error {
-	if s.Paused() == "" {
-		return nil
-	}
-	err := s.Update(func(d *LiveData) error {
-		d.Expire(scope, now)
-		for id := range d.Clients {
-			d.shut(id, now)
-		}
-		seen := map[string]bool{}
-		for _, v := range slices.Backward(d.Trail) {
-			if !seen[v.AC] {
-				seen[v.AC] = true
-				if !v.Rebuilt {
-					continue
-				}
-				d.Trail = append(d.Trail, Version{AC: v.AC, Repo: v.Repo, Writer: v.Writer, Time: now})
-			}
-		}
-		d.Incomplete = "waiting for catch-up after an input gap"
-		return nil
-	})
+const pauseToken = "\ntoken "
+
+// pauseLocked runs fn under the lock that orders a new pause against its removal.
+func (s LiveStore) pauseLocked(fn func() error) error {
+	f, err := os.OpenFile(filepath.Join(s.Dir, "pause.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(s.Dir, "paused"))
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+// pausedRaw gives the whole pause file, token included, or "" when there is none.
+func (s LiveStore) pausedRaw() (string, error) {
+	b, e := os.ReadFile(filepath.Join(s.Dir, "paused"))
+	if errors.Is(e, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), e
+}
+
+// Paused gives the reason for the current pause, or "" when observation is not paused.
+func (s LiveStore) Paused() string {
+	raw, e := s.pausedRaw()
+	if e != nil {
+		return e.Error()
+	}
+	if i := strings.LastIndex(raw, pauseToken); i >= 0 {
+		return raw[:i]
+	}
+	return raw
+}
+
+// Recover starts with no reusable open stop or patch base after an unrecorded write.
+// then runs in the same transaction, after the recovery steps. Recovery removes only
+// the pause it read; a pause written meanwhile stays for the next eligible event. A
+// repeated recovery, after a crash before the removal, reopens nothing.
+func (s LiveStore) Recover(scope Scope, now time.Time, then func(*LiveData) error) error {
+	read, err := s.pausedRaw()
+	if err != nil {
+		return err
+	}
+	err = s.Update(func(d *LiveData) error {
+		if read != "" {
+			d.Expire(scope, now)
+			for id := range d.Clients {
+				d.shut(id, now)
+			}
+			seen := map[string]bool{}
+			for _, v := range slices.Backward(d.Trail) {
+				if !seen[v.AC] {
+					seen[v.AC] = true
+					if !v.Rebuilt {
+						continue
+					}
+					d.Trail = append(d.Trail, Version{AC: v.AC, Repo: v.Repo, Writer: v.Writer, Time: now})
+				}
+			}
+			d.Incomplete = "waiting for catch-up after an input gap"
+		}
+		if then != nil {
+			return then(d)
+		}
+		return nil
+	})
+	if err != nil || read == "" {
+		return err
+	}
+	// The event is committed. A pause that cannot be removed stays, and the next
+	// eligible event recovers again, so a cleanup failure is not a record failure.
+	_ = s.pauseLocked(func() error {
+		now, e := s.pausedRaw()
+		if e != nil || now != read {
+			return e
+		}
+		if e = os.Remove(filepath.Join(s.Dir, "paused")); e != nil {
+			return e
+		}
+		return syncDir(s.Dir)
+	})
+	return nil
 }
 
 // Remember retains only the repeat key for the cited goal, independent of other inputs.

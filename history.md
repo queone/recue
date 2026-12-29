@@ -4,6 +4,19 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.9.0
+
+Decisions:
+
+- Store goal vectors as raw float32 after the gzipped JSON, because JSON numbers under gzip made each hook transaction miss the 1 s deadline.
+- Keep one segment for each generation, so scope, retention and the size limit stay atomic. A separate vector file and a receipt journal were rejected.
+- Let a paused prompt recover and record in one transaction.
+
+Risks:
+
+- A store that neither process can write can miss a gap. Both warnings name the failure.
+- An older rede cannot read the new segment layout.
+
 ## v0.8.0
 
 Decisions:

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -453,6 +454,13 @@ func TestDeliverNamesTheFailedStep(t *testing.T) {
 			var sig watch.Signal
 			_ = json.NewDecoder(c).Decode(&sig)
 		}},
+		{"refused", "the watcher refused the event", func(c net.Conn) {
+			_, _ = c.Write([]byte{1})
+			var sig watch.Signal
+			if json.NewDecoder(c).Decode(&sig) == nil {
+				_, _ = c.Write([]byte{0})
+			}
+		}},
 		{"prompt", "", func(c net.Conn) {
 			_, _ = c.Write([]byte{1})
 			var sig watch.Signal
@@ -494,19 +502,39 @@ func TestTimingLogSplitsAHookReply(t *testing.T) {
 	l.send("a", "1", "UserPromptSubmit", "")
 	must(t, l.disk.Pause("alpha", errors.New("test gap")))
 	l.send("a", "2", "UserPromptSubmit", "")
+	if d, e := l.disk.Read(); e != nil || l.disk.Paused() != "" || d.Clients["a"].Turn != "2" {
+		t.Fatalf("paused prompt was not recorded or left the pause: %v %q", e, l.disk.Paused())
+	}
+	must(t, l.disk.Pause("alpha", errors.New("test gap")))
+	l.send("b", "3", "SessionStart", "")
+	if d, e := l.disk.Read(); e != nil || l.disk.Paused() != "" || d.Clients["b"].Transcript == "" {
+		t.Fatalf("paused session start was not recorded or left the pause: %v %q", e, l.disk.Paused())
+	}
 	path := filepath.Join(l.disk.Dir, "timings")
 	var lines []string
 	until(t, func() bool {
 		b, _ := os.ReadFile(path)
 		lines = strings.Split(strings.TrimSpace(string(b)), "\n")
-		return len(lines) >= 2
+		return len(lines) >= 3 && strings.Contains(lines[len(lines)-1], "SessionStart")
 	})
-	first, second := lines[len(lines)-2], lines[len(lines)-1]
+	first, second, start := lines[len(lines)-3], lines[len(lines)-2], lines[len(lines)-1]
+	if strings.Count(start, " wait ") != 1 || strings.Contains(start, "recover") {
+		t.Fatalf("paused session start line %q", start)
+	}
 	if !strings.Contains(first, `UserPromptSubmit codex session a turn "1": read `) || !strings.Contains(first, "; record wait ") || strings.Contains(first, "recover") || !strings.Contains(first, "; replied after ") {
 		t.Fatalf("first reply line %q", first)
 	}
-	if !strings.Contains(second, `turn "2"`) || !strings.Contains(second, "; recover wait ") || !strings.Contains(second, "; record wait ") {
+	// A paused prompt recovers and records in one transaction.
+	if !strings.Contains(second, `turn "2"`) || strings.Count(second, " wait ") != 1 || !strings.Contains(second, "; record wait ") || strings.Contains(second, "recover") {
 		t.Fatalf("paused reply line %q", second)
+	}
+	for _, line := range []string{first, second} {
+		if !regexp.MustCompile(`; replied after \S+, \S+ since the hook built the event$`).MatchString(line) {
+			t.Fatalf("reply line lacks the hook's own wait: %q", line)
+		}
+	}
+	if l.disk.Paused() != "" {
+		t.Fatal("paused prompt left the pause")
 	}
 	if st, e := os.Stat(path); e != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("timing log mode: %v %v", st, e)
@@ -531,6 +559,104 @@ func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 		if len(line) > 1024 {
 			t.Fatalf("line of %d bytes", len(line))
+		}
+	}
+}
+
+// A record the service cannot make is answered with the failure byte, after the service pauses.
+func TestServiceRefusesAnUnrecordedEvent(t *testing.T) {
+	t.Parallel()
+	l := startLive(t)
+	l.send("a", "1", "UserPromptSubmit", "")
+	// The event must postdate the prompt's write fence, yet be built well before accept.
+	time.Sleep(700 * time.Millisecond)
+	h := watch.Hook{ID: "a", Turn: "1", Cwd: filepath.Join(l.root, "alpha"), Path: filepath.Join(l.base, "synthetic.jsonl"), Event: "PostToolUse", Tool: "apply_patch", ToolID: "bad", Input: json.RawMessage(`7`), Output: json.RawMessage(`7`)}
+	c, e := net.DialTimeout("unix", l.socket, time.Second)
+	must(t, e)
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	var answer [1]byte
+	_, e = io.ReadFull(c, answer[:])
+	must(t, e)
+	// The hook built this event 400 ms ago, so its timing line must count that wait.
+	must(t, json.NewEncoder(c).Encode(watch.Signal{Hook: h, Client: "codex", PID: l.pid, Process: l.stamp, At: time.Now().Add(-400 * time.Millisecond)}))
+	_, e = io.ReadFull(c, answer[:])
+	must(t, e)
+	if answer[0] != 0 || !strings.Contains(l.disk.Paused(), "unreadable patch hook") {
+		t.Fatalf("got answer %d, pause %q", answer[0], l.disk.Paused())
+	}
+	// The service replies before it logs, so wait for the line.
+	refusal := regexp.MustCompile(`PostToolUse codex session a .*; refused after \S+, (\S+) since the hook built the event`)
+	var m []string
+	until(t, func() bool {
+		b, _ := os.ReadFile(filepath.Join(l.disk.Dir, "timings"))
+		m = refusal.FindStringSubmatch(string(b))
+		return m != nil
+	})
+	if d, e := time.ParseDuration(m[1]); e != nil || d < 400*time.Millisecond {
+		t.Fatalf("refusal line counts %s since the hook built the event", m[1])
+	}
+}
+
+// refusingService answers every event on socket with the reply byte answer and counts accepts.
+func refusingService(t *testing.T, socket string, answer byte) chan int {
+	t.Helper()
+	ln, e := net.Listen("unix", socket)
+	must(t, e)
+	t.Cleanup(func() { ln.Close() })
+	accepts := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { accepts <- n }()
+		ln.(*net.UnixListener).SetDeadline(time.Now().Add(1500 * time.Millisecond))
+		for {
+			c, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			n++
+			_, _ = c.Write([]byte{1})
+			var sig watch.Signal
+			if json.NewDecoder(c).Decode(&sig) == nil {
+				_, _ = c.Write([]byte{answer})
+			}
+			c.Close()
+		}
+	}()
+	return accepts
+}
+
+// A refused hook warns once and neither retries nor starts the service. It pauses only
+// when the service says its own pause failed, and says when its pause fails too.
+func TestHookRefusalWarnsOnce(t *testing.T) {
+	t.Parallel()
+	dir, e := os.MkdirTemp("/tmp", "rede-refuse-")
+	must(t, e)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	blocked := filepath.Join(dir, "file")
+	must(t, os.WriteFile(blocked, nil, 0600))
+	for i, tc := range []struct {
+		answer    byte
+		store     string
+		want, gap string
+	}{
+		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see rede watch", ""},
+		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see rede watch", "could not record"},
+		{replyRefusedUnpaused, filepath.Join(blocked, "store"), "and could not pause observation", ""},
+	} {
+		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", i))
+		accepts := refusingService(t, socket, tc.answer)
+		p := pilot{socket: socket, disk: watch.LiveStore{Dir: tc.store}}
+		launched := 0
+		e := p.send(watch.Signal{Hook: watch.Hook{ID: "s", Event: "UserPromptSubmit"}}, "alpha", time.Now().Add(time.Second), func() error { launched++; return nil })
+		if e == nil || !strings.Contains(e.Error(), tc.want) {
+			t.Fatalf("case %d: got %v", i, e)
+		}
+		if n := <-accepts; n != 1 || launched != 0 {
+			t.Fatalf("case %d: hook connected %d times and started the service %d times", i, n, launched)
+		}
+		if gap := p.disk.Paused(); tc.gap == "" && gap != "" && !strings.Contains(gap, "not a directory") || tc.gap != "" && !strings.Contains(gap, tc.gap) {
+			t.Fatalf("case %d: pause %q", i, gap)
 		}
 	}
 }

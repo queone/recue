@@ -115,39 +115,72 @@ func (p pilot) hook(client string, reader io.Reader) error {
 	if err := privateEndpoint(p.socket); err != nil {
 		return err
 	}
-	// The service greets only after accept. A listener that is shutting down may still
-	// accept a kernel-level connect; it cannot acknowledge an event it never read.
-	until := time.Now().Add(time.Second)
+	return p.send(sig, scope.RepoOf(p.root, h.Cwd), time.Now().Add(time.Second), func() error {
+		exe, e := os.Executable()
+		if e != nil {
+			return e
+		}
+		cmd := exec.Command(exe, "watch-service")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if e = cmd.Start(); e != nil {
+			return e
+		}
+		return cmd.Process.Release()
+	})
+}
+
+// send delivers sig by until, starting the service with launch when it does not answer.
+// The service greets only after accept. A listener that is shutting down may still
+// accept a kernel-level connect; it cannot acknowledge an event it never read.
+func (p pilot) send(sig watch.Signal, repo string, until time.Time, launch func() error) error {
 	var lastErr error
-	var launch time.Time
+	var launched time.Time
 	for time.Now().Before(until) {
 		e := deliver(p.socket, sig, until)
 		if e == nil {
 			return nil
 		}
+		if errors.Is(e, errRefused) || errors.Is(e, errRefusedUnpaused) {
+			err := fmt.Errorf("the watcher could not record %s; see rede watch", sig.Hook.Event)
+			// The service says whether its own pause persisted. Only when it did not does
+			// the hook pause, so the service's reason is never replaced.
+			if errors.Is(e, errRefusedUnpaused) {
+				if pe := p.disk.Pause(repo, err); pe != nil {
+					return fmt.Errorf("%w, and could not pause observation: %v", err, pe)
+				}
+			}
+			return err
+		}
 		lastErr = e
-		if h.Event == "SessionEnd" {
+		if sig.Hook.Event == "SessionEnd" {
 			return nil
 		}
-		if time.Since(launch) > 250*time.Millisecond {
-			exe, e := os.Executable()
-			if e != nil {
+		if time.Since(launched) > 250*time.Millisecond {
+			if e = launch(); e != nil {
 				return e
 			}
-			cmd := exec.Command(exe, "watch-service")
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			if e = cmd.Start(); e != nil {
-				return e
-			}
-			_ = cmd.Process.Release()
-			launch = time.Now()
+			launched = time.Now()
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	err := fmt.Errorf("watcher did not acknowledge %s within 1s: %v", h.Event, lastErr)
-	_ = p.disk.Pause(scope.RepoOf(p.root, h.Cwd), err)
+	err := fmt.Errorf("watcher did not acknowledge %s within 1s: %v", sig.Hook.Event, lastErr)
+	_ = p.disk.Pause(repo, err)
 	return err
 }
+
+// errRefused is the service's answer when it could not record the event and paused.
+// errRefusedUnpaused is the same answer when its pause failed too.
+var (
+	errRefused         = errors.New("the watcher refused the event")
+	errRefusedUnpaused = errors.New("the watcher refused the event and could not pause")
+)
+
+// The service's reply bytes.
+const (
+	replyRecorded        byte = 1
+	replyRefused         byte = 0
+	replyRefusedUnpaused byte = 2
+)
 
 // deliver makes one attempt to hand sig to the service. Its error names the step that
 // failed, so a warning tells whether the service received the event.
@@ -174,10 +207,19 @@ func deliver(socket string, sig watch.Signal, until time.Time) error {
 	if e = json.NewEncoder(con).Encode(sig); e != nil {
 		return fmt.Errorf("sending the event failed: %v", e)
 	}
-	if e = byteOne(); e != nil {
+	var answer [1]byte
+	if _, e = io.ReadFull(con, answer[:]); e != nil {
 		return fmt.Errorf("the event was sent but no reply came: %v", e)
 	}
-	return nil
+	switch answer[0] {
+	case replyRecorded:
+		return nil
+	case replyRefused:
+		return errRefused
+	case replyRefusedUnpaused:
+		return errRefusedUnpaused
+	}
+	return fmt.Errorf("the event was sent but the reply was byte %d", answer[0])
 }
 
 func privateEndpoint(socket string) error {
@@ -319,17 +361,21 @@ func (p pilot) serve() error {
 					d.Trace = func(t watch.Timing) { line = append(line, fmt.Sprintf("%s %s", step, t)) }
 					return d
 				})
+				answer, reply := replyRecorded, "replied"
 				if err != nil {
-					_ = p.disk.Pause(watch.RepoOf(p.root, sig.Hook.Cwd), err)
 					fmt.Fprintln(os.Stderr, err)
 					line = append(line, "error "+err.Error())
+					answer, reply = replyRefused, "refused"
+					if pe := p.disk.Pause(watch.RepoOf(p.root, sig.Hook.Cwd), err); pe != nil {
+						line = append(line, "pause failed "+pe.Error())
+						answer = replyRefusedUnpaused
+					}
 				}
 				last = time.Now()
-				reply := "replied"
-				if _, we := con.Write([]byte{1}); we != nil {
-					reply = "reply failed: " + we.Error()
+				if _, we := con.Write([]byte{answer}); we != nil {
+					reply += ", reply failed: " + we.Error()
 				}
-				log.add("%s; %s after %s", strings.Join(line, "; "), reply, since(accepted))
+				log.add("%s; %s after %s, %s since the hook built the event", strings.Join(line, "; "), reply, since(accepted), since(sig.At))
 			} else {
 				log.add("no event read after %s: %v", since(accepted), e)
 			}
@@ -405,21 +451,23 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 	if e != nil {
 		return e
 	}
-	if r.disk.Paused() != "" {
-		if sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
-			return nil
-		}
-		if e = traced("recover").Recover(scope, time.Now()); e != nil {
-			return e
-		}
+	paused := r.disk.Paused() != ""
+	if paused && sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
+		return nil
 	}
 	var v *watch.Version
-	e = traced("record").Update(func(d *watch.LiveData) error {
+	record := func(d *watch.LiveData) error {
 		d.Expire(scope, time.Now())
 		var err error
 		v, err = d.Observe(r.root, scope, sig)
 		return err
-	})
+	}
+	// A paused event recovers and records in one transaction, so its reply waits for one rewrite.
+	if paused {
+		e = traced("record").Recover(scope, time.Now(), record)
+	} else {
+		e = traced("record").Update(record)
+	}
 	if e != nil {
 		return e
 	}

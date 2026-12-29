@@ -336,7 +336,26 @@ step that failed. "No greeting" means the service never got the event. "Sent but
 means the service got the event and answered late. The service appends a line for each hook
 reply to `timings` in its store folder. The line gives the lock wait, load, change and save
 of each store transaction the reply waited for. The file also keeps any other transaction
-that takes 100 ms or more. Two files of at most 64 KiB hold the latest lines.
+that takes 100 ms or more. Two files of at most 64 KiB hold the latest lines. Each reply line
+also gives the time since the hook built the event, which covers a wait before accept.
+
+The service replies to an event only after it records it. While the watcher is paused it
+skips every event other than `SessionStart` and `UserPromptSubmit`, and answers success. When
+it cannot record an event, it pauses and replies with a failure byte that says whether that
+pause persisted. The hook then warns that the watcher could not record the event, and does not
+retry. It pauses only when the service's pause failed, and says so when its own pause fails
+too. A store that neither process can write can then miss the gap. A paused `SessionStart` or
+`UserPromptSubmit` recovers and records in one transaction. If the pause cannot be removed
+after that commit, it stays, and the next eligible event recovers again. Each pause ends with
+a unique token. Under a small pause lock, recovery removes only the pause it read, so a pause
+written during recovery stays for the next eligible event. Repeating a recovery reopens
+nothing.
+
+Each segment is a short header, then the gzipped JSON of the store without goal vectors, then
+those vectors as little-endian `float32`, in compass order. The JSON gives each goal's window
+count and the vector length. Raw vectors make a transaction several times cheaper than JSON
+numbers under gzip. A segment of gzipped JSON with inline vectors still loads, and the next
+transaction rewrites it in the new layout. Trail vectors stay inline.
 
 A successful write and a final standalone approval marker identify the decision. For
 Codex the native patch hook supplies the patch and result. For Claude the transcript
