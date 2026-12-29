@@ -121,20 +121,9 @@ func (p pilot) hook(client string, reader io.Reader) error {
 	var lastErr error
 	var launch time.Time
 	for time.Now().Before(until) {
-		con, e := net.DialTimeout("unix", p.socket, 60*time.Millisecond)
+		e := deliver(p.socket, sig, until)
 		if e == nil {
-			con.SetDeadline(until)
-			var ready [1]byte
-			if _, e = io.ReadFull(con, ready[:]); e == nil && ready[0] == 1 {
-				if e = json.NewEncoder(con).Encode(sig); e == nil {
-					_, e = io.ReadFull(con, ready[:])
-					if e == nil && ready[0] == 1 {
-						con.Close()
-						return nil
-					}
-				}
-			}
-			con.Close()
+			return nil
 		}
 		lastErr = e
 		if h.Event == "SessionEnd" {
@@ -155,9 +144,40 @@ func (p pilot) hook(client string, reader io.Reader) error {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	err := fmt.Errorf("watcher did not acknowledge %s: %v", h.Event, lastErr)
+	err := fmt.Errorf("watcher did not acknowledge %s within 1s: %v", h.Event, lastErr)
 	_ = p.disk.Pause(scope.RepoOf(p.root, h.Cwd), err)
 	return err
+}
+
+// deliver makes one attempt to hand sig to the service. Its error names the step that
+// failed, so a warning tells whether the service received the event.
+func deliver(socket string, sig watch.Signal, until time.Time) error {
+	con, e := net.DialTimeout("unix", socket, 60*time.Millisecond)
+	if e != nil {
+		return fmt.Errorf("could not connect: %v", e)
+	}
+	defer con.Close()
+	con.SetDeadline(until)
+	byteOne := func() error {
+		var ready [1]byte
+		if _, e := io.ReadFull(con, ready[:]); e != nil {
+			return e
+		}
+		if ready[0] != 1 {
+			return fmt.Errorf("unexpected byte %d", ready[0])
+		}
+		return nil
+	}
+	if e = byteOne(); e != nil {
+		return fmt.Errorf("no greeting, so the event was not sent: %v", e)
+	}
+	if e = json.NewEncoder(con).Encode(sig); e != nil {
+		return fmt.Errorf("sending the event failed: %v", e)
+	}
+	if e = byteOne(); e != nil {
+		return fmt.Errorf("the event was sent but no reply came: %v", e)
+	}
+	return nil
 }
 
 func privateEndpoint(socket string) error {
@@ -184,6 +204,35 @@ func privateEndpoint(socket string) error {
 	}
 	return nil
 }
+
+// slowStep is the shortest store transaction outside a hook reply that the timing log keeps.
+const slowStep = 100 * time.Millisecond
+
+// timingLog keeps the timing of each hook reply and slow store transaction in the store's
+// folder, so a hook warning can be matched to the step that delayed it. Two files of at
+// most timingLimit bytes each hold the latest lines.
+type timingLog struct {
+	path string
+}
+
+const timingLimit = 64 << 10
+
+func (l timingLog) add(format string, args ...any) {
+	if st, e := os.Stat(l.path); e == nil && st.Size() >= timingLimit {
+		_ = os.Rename(l.path, l.path+".1")
+	}
+	f, e := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return
+	}
+	defer f.Close()
+	line := time.Now().Format("2006-01-02 15:04:05.000 MST") + " " + fmt.Sprintf(format, args...)
+	if len(line) > 1024 {
+		line = line[:1024]
+	}
+	_, _ = f.WriteString(line + "\n")
+}
+func since(t time.Time) string { return time.Since(t).Round(time.Millisecond).String() }
 
 type runner struct {
 	pilot
@@ -221,8 +270,19 @@ func (p pilot) serve() error {
 	}
 	defer listener.Close()
 	r := runner{pilot: p}
+	log := timingLog{path: filepath.Join(p.disk.Dir, "timings")}
+	// traced gives a copy of the store that logs each slow transaction under step.
+	traced := func(step string) watch.LiveStore {
+		d := p.disk
+		d.Trace = func(t watch.Timing) {
+			if t.Wait+t.Load+t.Change+t.Save >= slowStep {
+				log.add("%s: %s", step, t)
+			}
+		}
+		return d
+	}
 	// A previous process's open stops cannot be used to publish a result.
-	if e = p.disk.Update(func(d *watch.LiveData) error {
+	if e = traced("startup").Update(func(d *watch.LiveData) error {
 		for id, c := range d.Clients {
 			d.End(id, time.Now())
 			if alive(c) {
@@ -247,17 +307,31 @@ func (p pilot) serve() error {
 		listener.SetDeadline(time.Now().Add(250 * time.Millisecond))
 		con, e := listener.Accept()
 		if e == nil {
-			con.SetDeadline(time.Now().Add(time.Second))
+			accepted := time.Now()
+			con.SetDeadline(accepted.Add(time.Second))
 			_, _ = con.Write([]byte{1})
 			var sig watch.Signal
 			e = json.NewDecoder(io.LimitReader(con, 8<<20)).Decode(&sig)
 			if e == nil {
-				if err := r.observe(sig); err != nil {
+				line := []string{fmt.Sprintf("%s %s session %s turn %q: read %s", sig.Hook.Event, sig.Client, sig.Hook.ID, sig.Hook.Turn, since(accepted))}
+				err := r.observe(sig, func(step string) watch.LiveStore {
+					d := p.disk
+					d.Trace = func(t watch.Timing) { line = append(line, fmt.Sprintf("%s %s", step, t)) }
+					return d
+				})
+				if err != nil {
 					_ = p.disk.Pause(watch.RepoOf(p.root, sig.Hook.Cwd), err)
 					fmt.Fprintln(os.Stderr, err)
+					line = append(line, "error "+err.Error())
 				}
 				last = time.Now()
-				_, _ = con.Write([]byte{1})
+				reply := "replied"
+				if _, we := con.Write([]byte{1}); we != nil {
+					reply = "reply failed: " + we.Error()
+				}
+				log.add("%s; %s after %s", strings.Join(line, "; "), reply, since(accepted))
+			} else {
+				log.add("no event read after %s: %v", since(accepted), e)
 			}
 			con.Close()
 		} else if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
@@ -291,7 +365,7 @@ func (p pilot) serve() error {
 			return e
 		}
 		if string(gen) != lastGeneration {
-			d, e := p.disk.Read()
+			d, e := traced("client reload").Read()
 			if e != nil {
 				return e
 			}
@@ -306,7 +380,7 @@ func (p pilot) serve() error {
 		}
 		if key != scopeKey || len(dead) > 0 || time.Since(lastExpiry) >= time.Minute {
 			lastExpiry = time.Now()
-			if e = p.disk.Update(func(d *watch.LiveData) error {
+			if e = traced("expiry").Update(func(d *watch.LiveData) error {
 				for _, id := range dead {
 					d.End(id, time.Now())
 				}
@@ -324,7 +398,9 @@ func (p pilot) serve() error {
 
 	return nil
 }
-func (r *runner) observe(sig watch.Signal) error {
+
+// observe records sig. traced labels the store transactions that the reply waits for.
+func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveStore) error {
 	scope, e := r.scope()
 	if e != nil {
 		return e
@@ -333,12 +409,12 @@ func (r *runner) observe(sig watch.Signal) error {
 		if sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
 			return nil
 		}
-		if e = r.disk.Recover(scope, time.Now()); e != nil {
+		if e = traced("recover").Recover(scope, time.Now()); e != nil {
 			return e
 		}
 	}
 	var v *watch.Version
-	e = r.disk.Update(func(d *watch.LiveData) error {
+	e = traced("record").Update(func(d *watch.LiveData) error {
 		d.Expire(scope, time.Now())
 		var err error
 		v, err = d.Observe(r.root, scope, sig)

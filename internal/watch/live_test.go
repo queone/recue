@@ -1172,3 +1172,33 @@ func TestLivePlanRequiresItsOwnFile(t *testing.T) {
 		t.Fatal("linked plan allowed at delivery")
 	}
 }
+
+func TestTraceSplitsEachTransaction(t *testing.T) {
+	t.Parallel()
+	var got []Timing
+	s := LiveStore{Dir: t.TempDir(), Trace: func(x Timing) { got = append(got, x) }}
+	if e := s.Update(func(d *LiveData) error { d.Counts["one"] = 1; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Update(func(*LiveData) error { return errors.New("refused") }); e == nil {
+		t.Fatal("expected refusal")
+	}
+	if _, e := s.Read(); e != nil {
+		t.Fatal(e)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d timings, want 3", len(got))
+	}
+	if ok := got[0]; ok.Load <= 0 || ok.Change <= 0 || ok.Save <= 0 {
+		t.Fatalf("finished update lacks a step: %+v", ok)
+	}
+	if bad := got[1]; bad.Load <= 0 || bad.Change <= 0 || bad.Save != 0 {
+		t.Fatalf("refused update reported a save: %+v", bad)
+	}
+	if read := got[2]; read.Load <= 0 || read.Change != 0 || read.Save != 0 {
+		t.Fatalf("read reported a change or save: %+v", read)
+	}
+	if text := got[0].String(); !strings.HasPrefix(text, "wait ") || !strings.Contains(text, " save ") {
+		t.Fatalf("timing text %q", text)
+	}
+}

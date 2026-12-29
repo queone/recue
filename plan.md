@@ -29,16 +29,24 @@ Highest IE number used: 11
     December 28. Each prompt reached Codex. Each `UserPromptSubmit` hook exited 1 after
     about one second, and the watcher's latest error for the session was `i/o timeout`.
     In `cmd/rede/live.go`, one 1-second deadline covers the dial, the greeting and the
-    reply after the watcher handles the event. The error does not say which wait expired,
-    and the hook also pauses the repository. Before changing the timeout, find out which
-    wait expired and whether the watcher recorded each prompt, so a warning tells the
-    user whether an event was lost or its reply was late.
+    reply after the watcher handles the event, and the hook also pauses the repository.
+    The warning now names the step that failed, and the service's `timings` file splits
+    each reply into store steps. Use them to find which wait expires and whether the
+    watcher records each prompt, so a warning tells the user whether an event was lost
+    or its reply was late.
   - All three prompts appear in the watcher's index, but transcript catch-up could
     explain that, so live receipt stays unknown for them. In a later Codex session,
     the watcher saved the matching turn ID and hook timestamp, and the hook timed out
     after 1.044 seconds. That confirms live receipt for that one event.
   - The plan for the Python-free embedder was open for about six minutes in Claude
     Code, and the watcher recorded no plan stop or notice. The cause is open.
+  - The watch service outlives its clients when Codex runs through its app-server
+    daemon. `clientProcess` in `cmd/rede/live.go` records the first ancestor named
+    `codex`, which is the long-lived daemon, so a Codex session never looks ended and
+    the service never exits. After every session closed, the index still held two
+    Codex clients tied to that daemon, both in the root folder. Their IDs look like
+    `parle` reviewer sessions; check whether `parle`'s Codex reviews are tracked as
+    ordinary sessions.
   - For replay scoring, label conflicts and agreements, set pass marks before scoring,
     and calibrate on separate plans. On held-out plans, report missed goals and false
     warnings separately; count unreconstructed plans as misses and incomplete inputs

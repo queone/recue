@@ -331,6 +331,13 @@ authorizes pruning. The service skips stops that lose their verified transcript 
 A later verified session event can resume observation. Reads apply retention even when the
 daemon is offline. Linked plan files cannot supply another repository's direction.
 
+A hook waits at most 1 s for the service, then pauses observation. Its warning names the
+step that failed. "No greeting" means the service never got the event. "Sent but no reply"
+means the service got the event and answered late. The service appends a line for each hook
+reply to `timings` in its store folder. The line gives the lock wait, load, change and save
+of each store transaction the reply waited for. The file also keeps any other transaction
+that takes 100 ms or more. Two files of at most 64 KiB hold the latest lines.
+
 A successful write and a final standalone approval marker identify the decision. For
 Codex the native patch hook supplies the patch and result. For Claude the transcript
 confirms the tool result. User input closes the stop. Only the private terminal sees

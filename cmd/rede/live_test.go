@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -434,5 +435,102 @@ func TestStopRefreshRedactsInvalidTranscript(t *testing.T) {
 	got := l.okW(nil, "log")
 	if !strings.Contains(got, "invalid transcript record") || strings.Contains(got, "private-fixture") || len(l.calls()) != 0 {
 		t.Fatal("unexpected ingestion diagnostic or judge call")
+	}
+}
+
+func TestDeliverNamesTheFailedStep(t *testing.T) {
+	t.Parallel()
+	dir, e := os.MkdirTemp("/tmp", "rede-deliver-")
+	must(t, e)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	cases := []struct {
+		name, want string
+		serve      func(net.Conn)
+	}{
+		{"silent", "no greeting, so the event was not sent", func(net.Conn) {}},
+		{"late", "the event was sent but no reply came", func(c net.Conn) {
+			_, _ = c.Write([]byte{1})
+			var sig watch.Signal
+			_ = json.NewDecoder(c).Decode(&sig)
+		}},
+		{"prompt", "", func(c net.Conn) {
+			_, _ = c.Write([]byte{1})
+			var sig watch.Signal
+			if json.NewDecoder(c).Decode(&sig) == nil && sig.Hook.ID == "s" {
+				_, _ = c.Write([]byte{1})
+			}
+		}},
+	}
+	for _, tc := range cases {
+		socket := filepath.Join(dir, tc.name+".sock")
+		l, e := net.Listen("unix", socket)
+		must(t, e)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c, e := l.Accept()
+			if e != nil {
+				return
+			}
+			tc.serve(c)
+			time.Sleep(300 * time.Millisecond)
+			c.Close()
+		}()
+		e = deliver(socket, watch.Signal{Hook: watch.Hook{ID: "s"}}, time.Now().Add(200*time.Millisecond))
+		<-done
+		l.Close()
+		if tc.want == "" && e != nil || tc.want != "" && (e == nil || !strings.Contains(e.Error(), tc.want)) {
+			t.Fatalf("%s: got %v, want %q", tc.name, e, tc.want)
+		}
+	}
+	if e := deliver(filepath.Join(dir, "absent.sock"), watch.Signal{}, time.Now().Add(time.Second)); e == nil || !strings.Contains(e.Error(), "could not connect") {
+		t.Fatalf("absent socket: %v", e)
+	}
+}
+
+func TestTimingLogSplitsAHookReply(t *testing.T) {
+	t.Parallel()
+	l := startLive(t)
+	l.send("a", "1", "UserPromptSubmit", "")
+	must(t, l.disk.Pause("alpha", errors.New("test gap")))
+	l.send("a", "2", "UserPromptSubmit", "")
+	path := filepath.Join(l.disk.Dir, "timings")
+	var lines []string
+	until(t, func() bool {
+		b, _ := os.ReadFile(path)
+		lines = strings.Split(strings.TrimSpace(string(b)), "\n")
+		return len(lines) >= 2
+	})
+	first, second := lines[len(lines)-2], lines[len(lines)-1]
+	if !strings.Contains(first, `UserPromptSubmit codex session a turn "1": read `) || !strings.Contains(first, "; record wait ") || strings.Contains(first, "recover") || !strings.Contains(first, "; replied after ") {
+		t.Fatalf("first reply line %q", first)
+	}
+	if !strings.Contains(second, `turn "2"`) || !strings.Contains(second, "; recover wait ") || !strings.Contains(second, "; record wait ") {
+		t.Fatalf("paused reply line %q", second)
+	}
+	if st, e := os.Stat(path); e != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("timing log mode: %v %v", st, e)
+	}
+}
+
+func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "timings")
+	log := timingLog{path: path}
+	long := strings.Repeat("x", 2000)
+	for range 2 * timingLimit / 1000 {
+		log.add("%s", long)
+	}
+	for _, p := range []string{path, path + ".1"} {
+		st, e := os.Stat(p)
+		if e != nil || st.Size() > timingLimit+1100 {
+			t.Fatalf("%s: %v %v", p, st, e)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+		if len(line) > 1024 {
+			t.Fatalf("line of %d bytes", len(line))
+		}
 	}
 }

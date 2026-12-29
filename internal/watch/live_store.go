@@ -24,7 +24,20 @@ const retention = 30 * 24 * time.Hour
 type LiveStore struct {
 	Dir   string
 	Limit int64
+	// Trace, when set, receives the timing of each transaction this value runs.
+	Trace func(Timing)
 }
+
+// Timing splits one store transaction into its lock wait, load, change and save.
+type Timing struct {
+	Wait, Load, Change, Save time.Duration
+}
+
+func (t Timing) String() string {
+	ms := func(d time.Duration) string { return d.Round(time.Millisecond).String() }
+	return fmt.Sprintf("wait %s load %s change %s save %s", ms(t.Wait), ms(t.Load), ms(t.Change), ms(t.Save))
+}
+
 type Client struct {
 	AllRoot                                 string                  `json:",omitempty"`
 	NativeWrite                             time.Time               `json:",omitzero"`
@@ -147,7 +160,7 @@ func (s LiveStore) load() (LiveData, string, error) {
 	}
 	return d, name, nil
 }
-func (s LiveStore) locked(how int, fn func() error) error {
+func (s LiveStore) locked(how int, fn func(wait time.Duration) error) error {
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
@@ -156,14 +169,23 @@ func (s LiveStore) locked(how int, fn func() error) error {
 		return err
 	}
 	defer f.Close()
+	start := time.Now()
 	if err = syscall.Flock(int(f.Fd()), how); err != nil {
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return fn()
+	return fn(time.Since(start))
 }
 func (s LiveStore) Read() (d LiveData, err error) {
-	err = s.locked(syscall.LOCK_SH, func() error { var e error; d, _, e = s.load(); return e })
+	err = s.locked(syscall.LOCK_SH, func(wait time.Duration) error {
+		start := time.Now()
+		var e error
+		d, _, e = s.load()
+		if s.Trace != nil {
+			s.Trace(Timing{Wait: wait, Load: time.Since(start)})
+		}
+		return e
+	})
 	return
 }
 
@@ -189,14 +211,32 @@ func syncDir(dir string) error {
 	return f.Sync()
 }
 func (s LiveStore) Update(fn func(*LiveData) error) error {
-	return s.locked(syscall.LOCK_EX, func() error {
+	return s.locked(syscall.LOCK_EX, func(wait time.Duration) error {
+		t := Timing{Wait: wait}
+		step := time.Now()
+		if s.Trace != nil {
+			// The deferred report also covers a failed transaction, up to the failing step.
+			defer func() {
+				switch {
+				case t.Load == 0:
+					t.Load = time.Since(step)
+				case t.Change == 0:
+					t.Change = time.Since(step)
+				default:
+					t.Save = time.Since(step)
+				}
+				s.Trace(t)
+			}()
+		}
 		d, current, err := s.load()
 		if err != nil {
 			return err
 		}
+		t.Load, step = max(time.Since(step), time.Nanosecond), time.Now()
 		if err = fn(&d); err != nil {
 			return err
 		}
+		t.Change, step = max(time.Since(step), time.Nanosecond), time.Now()
 		files, err := os.ReadDir(s.Dir)
 		if err != nil {
 			return err

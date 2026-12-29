@@ -4,6 +4,18 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.8.0
+
+Decisions:
+
+- Measure each hook reply before changing the 1 s deadline or the store design, because the slow step is not yet proven.
+- Keep the reply after the disk write, so a reply still means that the service recorded the event.
+
+Risks:
+
+- A slow store rewrite can still time out each hook and renew the pause until a fix ships.
+- The timing log keeps session and turn IDs, but no text, in the private store folder.
+
 ## v0.7.0
 
 Decisions:

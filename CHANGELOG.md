@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.8.0 | Name the failed hook step and log each watcher reply's timing |
 | 0.7.0 | AC8: embed on Metal with pinned llama.cpp, no Python; update plan notes |
 | 0.6.0 | AC7: Check local embeddings with rede doc and set up missing prerequisites |
 | 0.5.0 | Show tracked sessions by client in rede log |
