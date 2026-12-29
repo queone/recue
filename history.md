@@ -4,6 +4,26 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.10.0
+
+Decisions:
+
+- Judge only a final question or approval stop in an opted-in folder, because about 90 such
+  turns a day exceed the daily cap.
+- Raise the daily judge cap from 20 to 30 calls.
+- Deliver a ready finding once, at the next prompt in its session. Mark a later finding late and
+  show it in `rede watch`.
+- Let one install grant cover reading and judging across the whole scope, root included.
+- Discard the old watcher store instead of migrating it, because it held no stops, notices or
+  feedback.
+
+Risks:
+
+- Release without the staged and ordinary-session live checks or a plan and change review.
+  Both live checks run after release.
+- Plan stops outside opted-in folders no longer reach the judge.
+- A turn not yet indexed when it ends closes as unverified, with no retry.
+
 ## v0.9.0
 
 Decisions:

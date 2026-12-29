@@ -84,7 +84,8 @@ func alive(c watch.Client) bool {
 	return stamp == c.Process
 }
 
-func (p pilot) hook(client string, reader io.Reader) error {
+func (p pilot) hook(client string, reader io.Reader, output ...io.Writer) error {
+	arrived := time.Now()
 	if client != "claude" && client != "codex" {
 		return usageError{"usage: rede hook claude|codex"}
 	}
@@ -107,26 +108,34 @@ func (p pilot) hook(client string, reader io.Reader) error {
 		return nil
 	}
 	c, id, cwd, identityErr := watch.Identity(h.Path)
-	if identityErr != nil || c != client || id != h.ID || scope.RepoOf(p.root, cwd) != scope.RepoOf(p.root, h.Cwd) {
+	if identityErr != nil || c != client || id != h.ID || !scope.Allows(scope.RepoOf(p.root, cwd)) {
 		// A later hook can admit the session after its header is available.
 		return nil
 	}
-	sig := watch.Signal{Hook: h, Client: client, PID: pid, Process: stamp, At: time.Now()}
+	sig := watch.Signal{Hook: h, Writer: scope.RepoOf(p.root, cwd), Client: client, PID: pid, Process: stamp, At: arrived}
 	if err := privateEndpoint(p.socket); err != nil {
 		return err
 	}
-	return p.send(sig, scope.RepoOf(p.root, h.Cwd), time.Now().Add(time.Second), func() error {
-		exe, e := os.Executable()
-		if e != nil {
-			return e
-		}
-		cmd := exec.Command(exe, "watch-service")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if e = cmd.Start(); e != nil {
-			return e
-		}
-		return cmd.Process.Release()
-	})
+	context, err := p.recordHook(sig, scope)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "watch-service")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	if err = cmd.Process.Release(); err != nil {
+		return err
+	}
+	if len(output) > 0 {
+		return hookContext(output[0], context)
+	}
+	return nil
 }
 
 // send delivers sig by until, starting the service with launch when it does not answer.
@@ -277,6 +286,7 @@ func (l timingLog) add(format string, args ...any) {
 func since(t time.Time) string { return time.Since(t).Round(time.Millisecond).String() }
 
 type runner struct {
+	judges sync.Mutex
 	pilot
 	lock sync.Mutex
 	jobs atomic.Int32
@@ -325,6 +335,9 @@ func (p pilot) serve() error {
 	}
 	// A previous process's open stops cannot be used to publish a result.
 	if e = traced("startup").Update(func(d *watch.LiveData) error {
+		if err := d.StartPilot(); err != nil {
+			return err
+		}
 		for id, c := range d.Clients {
 			d.End(id, time.Now())
 			if alive(c) {
@@ -346,6 +359,9 @@ func (p pilot) serve() error {
 	lastGeneration := ""
 	var observedClients map[string]watch.Client
 	for {
+		if err := r.drain(); err != nil {
+			return err
+		}
 		listener.SetDeadline(time.Now().Add(250 * time.Millisecond))
 		con, e := listener.Accept()
 		if e == nil {
@@ -426,6 +442,9 @@ func (p pilot) serve() error {
 		}
 		if key != scopeKey || len(dead) > 0 || time.Since(lastExpiry) >= time.Minute {
 			lastExpiry = time.Now()
+			if err := p.expireTurns(scope, lastExpiry); err != nil {
+				return err
+			}
 			if e = traced("expiry").Update(func(d *watch.LiveData) error {
 				for _, id := range dead {
 					d.End(id, time.Now())
@@ -458,6 +477,14 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 	var v *watch.Version
 	record := func(d *watch.LiveData) error {
 		d.Expire(scope, time.Now())
+		if n, ok := d.Notices[sig.Notice]; ok && n.TurnStatus == "ready" && n.Session == sig.Hook.ID && (sig.Outcome == "late" || sig.Outcome == "delivered" || sig.Outcome == "closed") {
+			n.TurnStatus = sig.Outcome
+			if sig.Outcome == "delivered" {
+				n.Offered, n.Displayed = sig.At, sig.At
+			}
+			d.Notices[n.ID] = n
+			d.Counts[sig.Outcome]++
+		}
 		var err error
 		v, err = d.Observe(r.root, scope, sig)
 		return err
@@ -476,7 +503,7 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 		go func() {
 			defer r.jobs.Add(-1)
 
-			if e := r.work(v); e != nil {
+			if e := r.work(v, sig); e != nil {
 				reason := fmt.Errorf("%s: %w", watch.RepoOf(r.root, sig.Hook.Cwd), e)
 				_ = r.disk.Pause(watch.RepoOf(r.root, sig.Hook.Cwd), e)
 				_ = r.disk.Update(func(d *watch.LiveData) error {
@@ -490,7 +517,7 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 	}
 	return nil
 }
-func (r *runner) work(v *watch.Version) error {
+func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 	r.lock.Lock()
 	locked := true
 	defer func() {
@@ -543,6 +570,7 @@ func (r *runner) work(v *watch.Version) error {
 					return errors.New("repository left scope during catch-up")
 				}
 			}
+			d.Paired, d.TrailEntries = idx.Paired, idx.TrailEntries
 			d.SourcePaths = idx.SourcePaths
 			d.Compass, d.Positions, d.SourceHashes, d.Info = idx.Compass, idx.Positions, idx.SourceHashes, idx.Info
 			d.Catchup = time.Since(start)
@@ -563,6 +591,9 @@ func (r *runner) work(v *watch.Version) error {
 	}
 	r.lock.Unlock()
 	locked = false
+	if e == nil && sig.Writer != "" && sig.Hook.Event == "Stop" {
+		return r.judgeTurn(sig, v, idx, scope, emb)
+	}
 	if e != nil || v == nil {
 		return e
 	}
@@ -604,6 +635,11 @@ func (r *runner) work(v *watch.Version) error {
 			eligible = append(eligible, goal)
 		}
 	}
+	for _, e := range idx.TrailEntries {
+		if e.Kind == watch.KindIdea || e.Kind == watch.KindWithdrawal {
+			eligible = append(eligible, e)
+		}
+	}
 	sent := watch.Match(eligible, scope, *v, windows, watch.MatchMin())
 	snap, e = r.disk.Read()
 	if e != nil {
@@ -622,11 +658,25 @@ func (r *runner) work(v *watch.Version) error {
 		evidence = append(evidence, s.Entry.ID)
 	}
 	key := notes.RootKey(strings.Join(append([]string{v.AC, v.Text}, evidence...), "\x00"))
+	recipient := scope.RepoOf(r.root, sig.Hook.Cwd)
+	local := func() error {
+		status, err := r.storeLocalMatches("W-"+watch.StopID(v.Session, sig.At), recipient, *v, sig.At, sent, nil, []string{recipient, v.Writer, v.Repo})
+		if err != nil {
+			return err
+		}
+		return r.stopOutcome(stopKey, status)
+	}
+	if !r.opted(recipient) {
+		return local()
+	}
 	claim := func() error {
 		return r.disk.Update(func(d *watch.LiveData) error {
 			allowed, e := r.scope()
 			if e != nil {
 				return e
+			}
+			if !r.opted(recipient) {
+				return errFolderOut
 			}
 			if d.Incomplete != "" || r.disk.Paused() != "" || !d.GoalsCurrent(refs, r.root, allowed) || !allowed.Allows(v.Repo) || !d.Open(*v) || !watch.StillCurrent(r.root, *v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) || !alive(d.Clients[v.Session]) {
 				return errClosed
@@ -650,6 +700,9 @@ func (r *runner) work(v *watch.Version) error {
 		})
 	}
 	f, why, ok, e := judgeWith(r.store, r.root, *v, sent, "watch", claim)
+	if errors.Is(e, errFolderOut) || !r.opted(recipient) {
+		return local()
+	}
 	if e != nil {
 		if errors.Is(e, errClosed) {
 			return nil
@@ -827,6 +880,14 @@ func (p pilot) show(w io.Writer) error {
 			return release(nil)
 		}
 		message := fmt.Sprintf("%s  %s\nDecision: %s\n%s\n%s\nPlan (%s): %q\nEarlier goal (%s): %q\n", id, n.AC, n.Decision, n.Question, n.Effect, n.Write.Local().Format(time.DateTime), n.PlanQuote, n.Source, n.GoalQuote)
+		if len(n.LocalMatches) > 0 {
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s  Local matches for %s session %s (%s)\n", n.ID, n.Repo, n.Session, n.Write.Local().Format(time.DateTime))
+			for _, m := range n.LocalMatches {
+				fmt.Fprintf(&b, "  %s: %q\n", m.Source, m.Text)
+			}
+			message = b.String()
+		}
 		written, e := io.WriteString(w, message)
 		if e == nil && written != len(message) {
 			e = io.ErrShortWrite
@@ -850,8 +911,11 @@ func (p pilot) show(w io.Writer) error {
 	}
 }
 func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool {
+	if n.TurnStatus != "" {
+		return n.TurnStatus == "local matches" && !p.opted(n.Repo) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope)
+	}
 	c, ok := d.Clients[n.Session]
-	return d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && ok && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && alive(c) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
+	return ok && p.opted(c.Repo) && d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && alive(c) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
 }
 
 func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
@@ -885,7 +949,12 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		if e = want(cmd, pos, 1, "claude|codex"); e != nil {
 			return e
 		}
-		return p.hook(pos[0], os.Stdin)
+		return p.hook(pos[0], os.Stdin, stdout)
+	case "opt-in", "opt-out":
+		if e = want(cmd, pos, 1, "PATH"); e != nil {
+			return e
+		}
+		return p.setOpt(pos[0], cmd == "opt-in")
 	case "watch-service":
 		if e = want(cmd, pos, 0, ""); e != nil {
 			return e
@@ -946,6 +1015,9 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			return nil
 		})
 	case "log":
+		if err := p.listTurns(stdout); err != nil {
+			return err
+		}
 		if _, e = os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
 			printTrackedSessions(stdout, nil)
 			return nil
@@ -984,6 +1056,9 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 				verdict = "unknown"
 			}
 			fmt.Fprintf(stdout, "%s %s verdict=%s opened=%s", n.ID, n.AC, verdict, n.Opened.Local().Format(time.DateTime))
+			if n.TurnStatus != "" {
+				fmt.Fprintf(stdout, " status=%s", n.TurnStatus)
+			}
 			if !n.Displayed.IsZero() {
 				fmt.Fprintf(stdout, " display delay=%s", n.Displayed.Sub(n.Opened).Round(time.Millisecond))
 			}

@@ -24,7 +24,10 @@ import (
 )
 
 const LiveLimit int64 = 256 << 20
-const retention = 30 * 24 * time.Hour
+
+// Retention is the live lifetime of transcript evidence and pending deliveries.
+const Retention = 30 * 24 * time.Hour
+const retention = Retention
 
 // LiveStore publishes a complete generation, including input positions and call claims.
 // A process lock serializes hook, worker and Director transactions, never a model call.
@@ -46,6 +49,7 @@ func (t Timing) String() string {
 }
 
 type Client struct {
+	Sources                                 []string                `json:",omitempty"`
 	AllRoot                                 string                  `json:",omitempty"`
 	NativeWrite                             time.Time               `json:",omitzero"`
 	FinishedWrites                          map[string]bool         `json:",omitempty"`
@@ -79,7 +83,11 @@ func (c Client) writesPath(path string) bool {
 	return false
 }
 
+type LocalMatch struct{ Source, Text string }
+
 type Notice struct {
+	LocalMatches                                                                                                                []LocalMatch `json:",omitempty"`
+	TurnStatus                                                                                                                  string       `json:",omitempty"`
 	Dependencies                                                                                                                []GoalRef
 	ID, AC, Repo, Session, GoalRepo, Origin, Wording, Decision, Effect, Question, PlanQuote, GoalQuote, Source, Verdict, Reason string
 	Write, Opened, Offered, Displayed, Closed                                                                                   time.Time
@@ -110,6 +118,8 @@ type LiveData struct {
 	Replaced     map[string]bool `json:"-"` // source checkpoints replaced during this refresh
 	Sources      []string
 	Schema       int
+	Paired       bool    `json:",omitempty"`
+	TrailEntries []Entry `json:",omitempty"`
 	Compass      []Entry
 	Trail        []Version
 	Info         embed.Info
@@ -130,6 +140,24 @@ type LiveData struct {
 
 func freshLive() LiveData {
 	return LiveData{Schema: 1, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
+}
+
+// StartPilot checks the old generation under the same lock that replaces it.
+func (d *LiveData) StartPilot() error {
+	if d.Paired {
+		return nil
+	}
+	if len(d.Stops)+len(d.Notices)+len(d.Misses)+len(d.Claims)+len(d.Suppressed)+len(d.ReplyKeys) > 0 {
+		return errors.New("pilot reset stopped: the watcher has decisions or feedback")
+	}
+	for _, key := range []string{"open stops", "displayed", "missed", "wrong", "useful", "late"} {
+		if d.Counts[key] > 0 {
+			return errors.New("pilot reset stopped: decision history exists")
+		}
+	}
+	*d = freshLive()
+	d.Paired = true
+	return nil
 }
 func (s LiveStore) load() (LiveData, string, error) {
 	d := freshLive()
@@ -240,11 +268,24 @@ func decodeSegment(b []byte, d *LiveData) error {
 		}
 		d.Compass[i].Vecs = vecs
 	}
+	if d.Paired {
+		combined := d.Compass
+		d.Compass = nil
+		for _, entry := range combined {
+			if entry.Kind == KindMessage {
+				d.Compass = append(d.Compass, entry)
+			} else {
+				d.TrailEntries = append(d.TrailEntries, entry)
+			}
+		}
+	}
 	return nil
 }
 
 // encodeSegment writes d with goal vectors as raw little-endian float32 after the JSON.
 func encodeSegment(w io.WriterAt, out io.Writer, d LiveData) error {
+	d.Compass = append(slices.Clone(d.Compass), d.TrailEntries...)
+	d.TrailEntries = nil
 	seg := segmentJSON{LiveData: d, Windows: make([]int, len(d.Compass))}
 	seg.Compass = slices.Clone(d.Compass)
 	var vecs [][]float32
@@ -489,6 +530,9 @@ func (d *LiveData) Expire(scope Scope, now time.Time) {
 func (d *LiveData) expireSources(scope Scope, now time.Time) {
 	d.Sources = slices.Clone(scope.Sources)
 	cut := now.Add(-retention)
+	d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool {
+		return !scope.Allows(e.Repo) || e.Writer != "" && !scope.Allows(e.Writer) || (e.Kind == KindAgent || e.Kind == KindAC) && e.Time.Before(cut)
+	})
 	goals := d.Compass[:0]
 	for _, e := range d.Compass {
 		if scope.Allows(e.Repo) && (e.Kind != KindMessage || !e.Time.Before(cut)) {
@@ -526,13 +570,14 @@ func (d *LiveData) expireSources(scope Scope, now time.Time) {
 			if !scope.Allows(ref.Repo) {
 				revoked = true
 			}
-			if ref.Kind == KindMessage && ref.At.Before(cut) {
+			if (ref.Kind == KindMessage || ref.Kind == KindAgent || ref.Kind == KindAC) && ref.At.Before(cut) {
 				expired = true
 			}
 		}
 		if revoked || !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) || (expired && n.Offered.IsZero()) {
 			delete(d.Notices, id)
 		} else if expired {
+			n.LocalMatches = nil
 			n.PlanQuote = ""
 			n.GoalQuote = ""
 			n.Reason = ""
@@ -702,6 +747,9 @@ func (s LiveStore) Recover(scope Scope, now time.Time, then func(*LiveData) erro
 // Remember retains only the repeat key for the cited goal, independent of other inputs.
 func (d *LiveData) Remember(n Notice) {
 	var until time.Time
+	if n.TurnStatus == "local matches" {
+		until = n.Opened.Add(retention)
+	}
 	for _, ref := range n.Dependencies {
 		if ref.Kind == KindMessage && ref.Hash == n.Wording && ref.Repo == n.GoalRepo {
 			until = ref.At.Add(retention)
@@ -710,14 +758,19 @@ func (d *LiveData) Remember(n Notice) {
 	}
 	d.Suppressed[n.repeatKey()] = Suppression{Repo: n.Repo, GoalRepo: n.GoalRepo, Until: until, Offered: n.Offered}
 }
-func (n Notice) repeatKey() string { return entryID(n.AC, n.Origin, n.Wording) }
+func (n Notice) repeatKey() string {
+	if n.TurnStatus != "" {
+		return entryID(n.Session, n.AC, n.Origin, n.Wording)
+	}
+	return entryID(n.AC, n.Origin, n.Wording)
+}
 func (d LiveData) AlreadyOffered(ac string, e Entry) bool {
 	_, ok := d.Suppressed[entryID(ac, e.Goal(), e.Hash)]
 	return ok
 }
 
 func (d *LiveData) ReserveNotice(n Notice, at time.Time) bool {
-	if _, exists := d.Suppressed[entryID(n.AC, n.Origin, n.Wording)]; exists {
+	if _, exists := d.Suppressed[n.repeatKey()]; exists {
 		return false
 	}
 	n.Offered = at

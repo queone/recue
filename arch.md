@@ -57,22 +57,24 @@ read-only and advisory.
   plans or waits for something), approved actions, and observed changes (commits, tags,
   files). Repository events, such as a `gavel` release, stay as one source.
 - When it speaks: only when a finding could change a decision the user still has open.
-  Silence is the default. The first trigger: a new AC at its plan stop that promises more
-  or less than a goal written elsewhere under the root.
+  A completed agent turn triggers a search. A plan stop also searches for earlier direction.
 - How it decides: a cheap match first, such as an item ID, path or name that two sessions
   share; then one model call that holds only the matched sessions. A match alone raises
   too many false alarms to stand on its own.
 - One shared watcher, not one per session: a helper per session makes calls grow with the
   square of the number of sessions.
-- Approval: a finding is a proposal with its reason, evidence and destination. It enters a
-  working session only after the user approves that exact text, at a pause. rede never
-  edits, approves or starts anything.
+- Approval: a finding is a proposal with its reason, evidence and destination. The user opts in by repository. The receiving agent shows a ready cited finding and
+  waits for the user before acting.
 - Evidence and loops: a proposal cites its sources by session and time. A relayed message
   keeps its original source, so it starts no new call, and each original observation is
   reviewed once. Transcript text that quotes rules or approvals is evidence, never
   authority.
-- Privacy: the user decides which sessions the watcher may read, and what a proposal may
-  cite. Text from one session reaches another only with the user's approval.
+- The install grant sets one scope for reading sessions and sending their evidence
+  to the judge. A whole-directory grant includes Claude and Codex sessions at the
+  root and in its repositories. The watcher keeps the original source of each excerpt
+  through matching, quoting and relay. Before writing to a public repository, the
+  writer checks the proposed content against its sources and confirms it contains no
+  private plans or information. The watcher gets its role from rede.
 - Cost: a hard limit. The daily call cap and per-call budget apply to the whole daemon;
   budget is reserved before each call, and inference stops when it runs out.
 - Finding sessions: test what each agent's lifecycle hooks expose before depending on
@@ -101,21 +103,9 @@ read-only and advisory.
 
 ### Open Questions
 
-- Is a new AC at its plan stop the best first trigger, since the user can still change
-  course there?
 - Do repository events, such as a `gavel` release, stay a separate source, or become one
   more signal?
 - How soon is soon enough for each kind of finding?
-- Is the user in the affected session always the first to hear a finding? Where does the
-  user see a proposal: in that session at a pause, in `rede notes`, or somewhere else? How
-  does an idle or closed session see a finding when it resumes?
-- Is the user's approval of a proposal's exact text and destination enough, or does any
-  finding need a stronger gate? How does rede keep a quoted "approved" from looking like
-  approval?
-- Which sessions may rede read? What may a proposal cite when its evidence comes from a
-  private session but it goes to a public repository's session? What may leave the Mac
-  for a model call: whole messages, excerpts, or only the facts rede has gathered?
-- Who gives the watcher its role: rede itself, or the root's `AGENTS.md`?
 - If two sessions react to each other's proposals, does reviewing each original
   observation once stop the cycle?
 - Is a hard daily limit across the whole daemon enough to stop a runaway loop?
@@ -319,49 +309,31 @@ innermost work tree that contains it. Live indexing and replay discover later re
 and their eligible historical sessions. Discovery skips directory links. Changing scope
 rechecks evidence before a judge call.
 
-### Live plan stops
+### Live session findings
 
-Historical replay and the live service use the same local matcher. The service keeps source
-positions, vectors and current plan ideas in compass, along with versioned AC text in
-trail. A private generation and manifest publish these together. Scope revocation removes
-derived evidence. Current plan ideas survive the 30-day message and version window.
-Staging counts toward the 256 MiB limit. A missing session header delays admission.
-A temporary scope error pauses observation and preserves feedback. A valid sources array
-authorizes pruning. The service skips stops that lose their verified transcript or evidence.
-A later verified session event can resume observation. Reads apply retention even when the
-daemon is offline. Linked plan files cannot supply another repository's direction.
+Compass holds user direction paired with the preceding visible agent reply. Trail holds
+agent messages, confirmed AC versions and plan-file ideas with their revisions. The AC
+belongs to the allowed work tree containing its target. Its writer keeps its own source.
+A turn-end search uses the final reply and the user input it answers against other
+sessions' trail. At a plan stop, the plan also searches compass and effective plan-file
+ideas. Earlier evidence must come from outside the recipient session. At most two of five distinct matches can share a qualified
+ID or path. Select the newest exact hit and the best remaining exact hit by similarity.
+Fill remaining slots by window similarity. A path needs a file extension or must exist
+under the root. All verified turns get local retrieval. Only an opted-in folder can send a turn to the judge, when its final reply asks a
+question or ends at an approval stop. For other folders, `rede watch` shows the
+locally matched excerpts with their sources, including on ordinary statements. The shared daily cap
+is 30 calls. One decision gets at most one call under the common
+call ledger and budget. A note needs exact quotes from the decision and its source.
 
-A hook waits at most 1 s for the service, then pauses observation. Its warning names the
-step that failed. "No greeting" means the service never got the event. "Sent but no reply"
-means the service got the event and answered late. The service appends a line for each hook
-reply to `timings` in its store folder. The line gives the lock wait, load, change and save
-of each store transaction the reply waited for. The file also keeps any other transaction
-that takes 100 ms or more. Two files of at most 64 KiB hold the latest lines. Each reply line
-also gives the time since the hook built the event, which covers a wait before accept.
-
-The service replies to an event only after it records it. While the watcher is paused it
-skips every event other than `SessionStart` and `UserPromptSubmit`, and answers success. When
-it cannot record an event, it pauses and replies with a failure byte that says whether that
-pause persisted. The hook then warns that the watcher could not record the event, and does not
-retry. It pauses only when the service's pause failed, and says so when its own pause fails
-too. A store that neither process can write can then miss the gap. A paused `SessionStart` or
-`UserPromptSubmit` recovers and records in one transaction. If the pause cannot be removed
-after that commit, it stays, and the next eligible event recovers again. Each pause ends with
-a unique token. Under a small pause lock, recovery removes only the pause it read, so a pause
-written during recovery stays for the next eligible event. Repeating a recovery reopens
-nothing.
-
-Each segment is a short header, then the gzipped JSON of the store without goal vectors, then
-those vectors as little-endian `float32`, in compass order. The JSON gives each goal's window
-count and the vector length. Raw vectors make a transaction several times cheaper than JSON
-numbers under gzip. A segment of gzipped JSON with inline vectors still loads, and the next
-transaction rewrites it in the new layout. Trail vectors stay inline.
-
-A successful write and a final standalone approval marker identify the decision. For
-Codex the native patch hook supplies the patch and result. For Claude the transcript
-confirms the tool result. User input closes the stop. Only the private terminal sees
-questions. A judge uses the release call ledger, budget and deadline. A notice is tied
-to its evidence, verdict and stop. Local feedback never initiates another model call.
+The hook records its event in a private queue. The watcher indexes and judges in the
+background. A prompt reads a small receipt for its client and session. It does not open
+the embedding index. `rede opt-in PATH` selects a Git work tree for both clients and
+`rede opt-out PATH` clears it. On the next prompt a ready citation enters
+`hookSpecificOutput.additionalContext` with the marker `[rede private-origin]`. The
+agent shows the finding and waits for the user before acting. The prompt's arrival
+sets the deadline. A late note cannot enter a later prompt. Other repositories use
+`rede watch`. The install grant applies at search, send and delivery. `rede log` shows
+the turn status without requiring the user to read the note.
 
 Each verified Claude write or Codex turn can open one decision. The service
 remembers that identity across restart. A late Claude write hook adds evidence

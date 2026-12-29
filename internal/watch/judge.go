@@ -55,8 +55,15 @@ func JudgeInput(v Version, sent []Scored) []byte {
 		cut(v.Text, MaxACBytes))
 	for i, s := range sent {
 		e := s.Entry
-		fmt.Fprintf(&b, "[G%d] %s\nThe user's own words:\n%s\n", i+1, e.Source(), e.Text)
-		if e.Context != "" {
+		label := "The user's own words"
+		switch e.Kind {
+		case KindAgent:
+			label = "Agent message"
+		case KindIdea, KindAC:
+			label = "Written plan"
+		}
+		fmt.Fprintf(&b, "[G%d] %s\n%s:\n%s\n", i+1, e.Source(), label, e.Text)
+		if e.Context != "" && e.Kind == KindMessage {
 			fmt.Fprintf(&b, "Context, the agent reply it answered:\n%s\n", e.Context)
 		}
 		b.WriteString("\n")

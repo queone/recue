@@ -24,6 +24,9 @@ func MaxChunks() int {
 
 // The kinds of compass entries.
 const (
+	KindAgent      = "agent"
+	KindAC         = "ac"
+	PrivateOrigin  = "[rede private-origin]"
 	KindMessage    = "message"    // words the user typed in a session
 	KindIdea       = "idea"       // one wording of a plan.md idea
 	KindWithdrawal = "withdrawal" // a plan.md idea that was removed
@@ -33,6 +36,7 @@ const (
 // is the agent reply a message answers, kept to read but never quotable as a goal. compass lives in memory for
 // one run only.
 type Entry struct {
+	Writer  string `json:",omitempty"`
 	ID      string
 	Kind    string
 	Repo    string
@@ -41,6 +45,8 @@ type Entry struct {
 	Time    time.Time
 	Text    string
 	Full    string // on a goal's first chunk, the whole text of the message or wording
+	Turn    string `json:",omitempty"`
+	Final   bool   `json:",omitempty"`
 	Context string
 	Hash    string
 	// Vecs holds one vector per window of Text, each of length 1.
@@ -50,8 +56,8 @@ type Entry struct {
 // Goal names the goal an entry belongs to: one user message, whatever chunk, by its session, time and text; or
 // one plan.md idea, whatever wording.
 func (e Entry) Goal() string {
-	if e.Kind == KindMessage {
-		return "message " + e.Session + " " + e.Time.UTC().Format(time.RFC3339Nano) + " " + e.Hash
+	if e.Session != "" {
+		return e.Kind + " " + e.Session + " " + e.Time.UTC().Format(time.RFC3339Nano) + " " + e.Hash
 	}
 	return "idea " + e.Repo + " " + e.Idea
 }

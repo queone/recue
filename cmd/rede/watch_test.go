@@ -61,6 +61,11 @@ func fakeEmbed() int {
 		n++
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
+		if os.Getenv("REDE_FAKE_REVOKE_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
+			if err := os.WriteFile(filepath.Join(os.Getenv("REDE_STATE"), watch.ScopeFile), []byte(`{"sources":[]}`), 0600); err != nil {
+				return 1
+			}
+		}
 		ws := [][]float64{fakeVector(in.Text)}
 		if os.Getenv("REDE_FAKE_EMBED") == "zero" {
 			ws = [][]float64{{0, 0}}
@@ -941,7 +946,7 @@ func TestTheBacktestAndAnEventShareTheCap(t *testing.T) {
 	w := newWatchWorld(t, ".", "alpha")
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	w.acSession("a1", 30, 10, "@ac plan")
-	w.writeLog(19, time.Now())
+	w.writeLog(dailyCalls-1, time.Now())
 	var wg sync.WaitGroup
 	outs := make([]string, 2)
 	wg.Go(func() {
@@ -956,8 +961,8 @@ func TestTheBacktestAndAnEventShareTheCap(t *testing.T) {
 	if n := len(w.calls()); n != 1 {
 		t.Errorf("%d calls, want 1", n)
 	}
-	if n := w.countLog(notes.KindCallStart); n != 20 {
-		t.Errorf("%d call starts, want 20", n)
+	if n := w.countLog(notes.KindCallStart); n != dailyCalls {
+		t.Errorf("%d call starts, want %d", n, dailyCalls)
 	}
 	// The event found the lock held, so it reached neither the cap check nor a call.
 	if !strings.Contains(outs[1], notes.ErrBusy.Error()) || w.countLog(notes.KindRefusal) != 0 {

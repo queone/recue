@@ -612,13 +612,13 @@ func (w *world) writeLog(n int, at time.Time) {
 func TestTheDailyCapRefusesTheCallAndALaterDayRunsIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.writeLog(20, time.Now())
+	w.writeLog(dailyCalls, time.Now())
 	errs := w.fails(nil, "event", "gavel", "v1.4.0")
-	if !strings.Contains(errs, "daily cap of 20 calls is reached") || len(w.calls()) != 0 ||
+	if !strings.Contains(errs, "daily cap of 30 calls is reached") || len(w.calls()) != 0 ||
 		w.countLog(notes.KindRefusal) != 1 {
 		t.Errorf("cap: %q, %d calls, %d refusals", errs, len(w.calls()), w.countLog(notes.KindRefusal))
 	}
-	w.writeLog(20, time.Now().AddDate(0, 0, -1))
+	w.writeLog(dailyCalls, time.Now().AddDate(0, 0, -1))
 	w.ok(nil, "event", "gavel", "v1.4.0")
 	if len(w.calls()) != 1 {
 		t.Error("the event did not run a day later")

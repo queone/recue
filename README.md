@@ -82,11 +82,16 @@ rede backtest --cases held-out.json --judge --max-calls 10
 
 ### Live pilot
 
-Use the same offline model, root and allowed sources as the backtest. Open `rede watch`
-in a private terminal. A question appears there only while its plan is waiting for
-approval. Close its ID with `rede close W-ID useful|wrong|late REASON`. Report a miss
-with `rede missed REPO/gavel/acN-plan.md SOURCE "what the other session knew"`.
-Run `rede log` to see how many sessions the watcher tracks in each client and inspect outcomes.
+Run `rede opt-in .` in the Git work tree where you want Claude Code and Codex to show
+findings. New sessions there inherit the setting. Work as usual. After an agent finishes
+a turn, the watcher searches other sessions for evidence that could change the next
+action. Only questions and approval stops in opted-in folders can reach the judge. The shared cap is 30 calls per local day. At your next prompt, the agent shows a ready cited finding marked
+`[rede private-origin]` and asks you before acting. A finding that misses that prompt
+counts as late. Run `rede log` to check readiness, delivery and late findings.
+
+Use `rede opt-out .` to return to local matching. In a private terminal, `rede watch`
+shows source excerpts matched locally for folders outside the opt-in. Record feedback with
+`rede close W-ID useful|wrong|late REASON`.
 
 The installer registers the five watcher events in each client's user hooks. To remove them,
 delete only the command entries that invoke `rede hook claude` or `rede hook codex` from
@@ -133,10 +138,13 @@ Commands
     the state folder. Print nothing when there is nothing new.
 
   watch
-    Stream private plan questions while allowed sessions are running.
+    Stream local matches for allowed folders outside the in-session pilot.
+
+  opt-in PATH | opt-out PATH
+    Enable or clear in-session findings for this Git work tree.
 
   hook claude|codex
-    Accept a client lifecycle event on stdin. Hooks never send text to a session.
+    Record a client event. A prompt in an opted-in folder can collect a ready note.
 
   watch-service
     Serve live hooks until the last client exits. Hooks normally start this service.

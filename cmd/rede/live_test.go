@@ -83,6 +83,8 @@ func (l *liveWorld) send(id, turn, event, plan string) {
 	c.Close()
 }
 func (l *liveWorld) plan(turn string) {
+	p := pilot{root: l.root, state: l.state, disk: l.disk}
+	must(l.t, p.setOpt(filepath.Join(l.root, "alpha"), true))
 	l.send("a", turn, "UserPromptSubmit", "")
 	l.send("a", turn, "PostToolUse", "@ac omit manifest "+turn)
 	l.send("a", turn, "Stop", "")
@@ -291,15 +293,15 @@ func TestLiveServiceLifetime(t *testing.T) {
 func TestLiveAndEventShareLastSlot(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
-	l.writeLog(19, time.Now())
+	l.writeLog(dailyCalls-1, time.Now())
 	l.plan("shared")
 	until(t, func() bool { return len(l.calls()) == 1 })
 	out, errs, code := l.run(nil, "event", "gavel", "v1.4.0")
 	if !strings.Contains(out+errs, notes.ErrBusy.Error()) {
 		t.Fatalf("event did not reach shared lock: exit %d %s%s", code, out, errs)
 	}
-	if n := l.countLog(notes.KindCallStart); n != 20 {
-		t.Fatalf("recorded %d reservations, want 20", n)
+	if n := l.countLog(notes.KindCallStart); n != dailyCalls {
+		t.Fatalf("recorded %d reservations, want %d", n, dailyCalls)
 	}
 	write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
 	until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
@@ -658,5 +660,20 @@ func TestHookRefusalWarnsOnce(t *testing.T) {
 		if gap := p.disk.Paused(); tc.gap == "" && gap != "" && !strings.Contains(gap, "not a directory") || tc.gap != "" && !strings.Contains(gap, tc.gap) {
 			t.Fatalf("case %d: pause %q", i, gap)
 		}
+	}
+}
+
+func TestPlanStopOutsideOptInStaysLocal(t *testing.T) {
+	t.Parallel()
+	l := startLive(t, conflict)
+	l.send("a", "one", "UserPromptSubmit", "")
+	l.send("a", "one", "PostToolUse", "@ac omit manifest one")
+	l.send("a", "one", "Stop", "")
+	until(t, func() bool { d, err := l.disk.Read(); return err == nil && len(d.Notices) > 0 })
+	p := pilot{root: l.root, state: l.state, disk: l.disk}
+	var terminal bytes.Buffer
+	must(t, p.show(&terminal))
+	if len(l.calls()) != 0 || !strings.Contains(terminal.String(), "Local matches") || !strings.Contains(terminal.String(), "keep manifest") {
+		t.Fatal(terminal.String())
 	}
 }

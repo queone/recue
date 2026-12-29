@@ -18,7 +18,7 @@ import (
 // The limits for each call.
 const (
 	model       = "opus"
-	dailyCalls  = 20
+	dailyCalls  = 30
 	factLimit   = 64 << 10
 	callBudget  = 2.0
 	callTimeout = 10 * time.Minute

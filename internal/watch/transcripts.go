@@ -42,6 +42,7 @@ func isWrapper(s string) bool {
 // record is the part of a Claude or Codex transcript line that rede reads. Only the record types rede reads
 // are decoded in full: a Claude user or assistant record, and a Codex session_meta or response_item.
 type record struct {
+	UUID, ParentUUID string
 	Type             string         `json:"type"`
 	Timestamp        time.Time      `json:"timestamp"`
 	IsSidechain      bool           `json:"isSidechain"`
@@ -536,7 +537,8 @@ func (s *session) step(rec record, t *transcript) {
 	if !s.located {
 		s.repo, s.located = s.scope.RepoOf(s.root, rec.Cwd), true
 	}
-	if s.scope.AllRoot != "" && s.scope.RepoOf(s.root, rec.Cwd) != s.repo {
+	moved := s.scope.AllRoot != "" && s.scope.RepoOf(s.root, rec.Cwd) != s.repo
+	if moved && !s.scope.Allows(s.scope.RepoOf(s.root, rec.Cwd)) {
 		s.reply = ""
 		clear(s.calls)
 		clear(s.text)
@@ -559,17 +561,17 @@ func (s *session) step(rec record, t *transcript) {
 			case b.Type == "tool_use" && (b.Name == "Write" || b.Name == "Edit" || b.Name == "MultiEdit"):
 				var in editInput
 				json.Unmarshal(b.Input, &in)
-				if s.eachWrite && in.FilePath != "" && !filepath.IsAbs(in.FilePath) {
+				if in.FilePath != "" && !filepath.IsAbs(in.FilePath) {
 					in.FilePath = filepath.Join(rec.Cwd, in.FilePath)
 				}
 				if rel, err := filepath.Rel(s.root, in.FilePath); err == nil {
-					if _, ok := acRepo(rel); ok {
+					if _, ok := planPath(s.root, rec.Cwd, in.FilePath, s.repo, s.scope); ok {
 						s.calls[b.ID] = toolCall{name: b.Name, path: filepath.ToSlash(rel), input: b.Input}
 					}
 				}
 			}
 		}
-		if len(parts) > 0 {
+		if len(parts) > 0 && !moved {
 			s.reply = cut(strings.Join(parts, "\n"), maxContext)
 		}
 		return
@@ -606,7 +608,7 @@ func (s *session) step(rec record, t *transcript) {
 	}
 	if text := userText(rec); text != "" {
 		s.endTurn(t)
-		if s.interactive != nil && *s.interactive && s.repo != "" {
+		if !moved && s.interactive != nil && *s.interactive && s.repo != "" {
 			t.messages = append(t.messages, messageEntries(s.repo, s.id, text, s.reply, rec.Timestamp)...)
 		}
 		s.reply = ""

@@ -64,7 +64,7 @@ var noticeHeader = regexp.MustCompile(`^W-[a-f0-9]{16}(?:[[:space:]]|$)`)
 
 func cleanGoal(s string) string {
 	s = pasted.ReplaceAllString(s, "")
-	if strings.Contains(s, "<pasted_content") || strings.Contains(s, "rede question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
+	if strings.Contains(s, PrivateOrigin) || strings.Contains(s, "<pasted_content") || strings.Contains(s, "rede question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
 		return ""
 	}
 	var lines []string
@@ -209,6 +209,13 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 	if err != nil {
 		return d, err
 	}
+	// Preserve unchanged windows when a transcript grows or AC chunks are regrouped.
+	cached := make(map[string][][]float32, len(d.TrailEntries))
+	for _, e := range d.TrailEntries {
+		if len(e.Vecs) > 0 {
+			cached[e.Text] = e.Vecs
+		}
+	}
 	var additions []Entry
 	for _, path := range files {
 		unadmitted := func() bool {
@@ -261,8 +268,25 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		} else if e != nil {
 			return d, fmt.Errorf("%s: %w", repo, e)
 		}
+		if end > pos || replaced {
+			var users []Entry
+			for _, e := range d.Compass {
+				if e.Session == id && e.Repo == repo {
+					users = append(users, e)
+				}
+			}
+			users = append(users, items...)
+			agents, err := conversation(path, client, repo, id, root, scope, end, hash, since, users)
+			if err != nil {
+				return d, err
+			}
+			d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Session == id && e.Repo == repo })
+			d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool { return e.Session == id && e.Repo == repo })
+			d.TrailEntries = append(d.TrailEntries, agents...)
+			items = users
+		}
 		var versions []Version
-		if client == "claude" && end > pos {
+		if end > pos {
 			versions, e = checkpointTrail(path, root, repo, id, since, end, hash, scope)
 			if e != nil {
 				return d, e
@@ -300,23 +324,34 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		if st, e := os.Stat(filepath.Join(dir, "plan.md")); e == nil && st.ModTime().Before(at) {
 			at = st.ModTime()
 		}
-		ideas := parseIdeas(string(b))
-		kept := d.Compass[:0]
-		present := map[string]bool{}
-		for _, entry := range d.Compass {
-			if entry.Repo == repo && entry.Kind == KindIdea {
-				if textHash(ideas[entry.Idea]) != entry.Hash {
-					continue
-				}
-				present[entry.Idea] = true
+		// Load committed history once, then append only changes to the working copy.
+		var last []Entry
+		for _, e := range d.TrailEntries {
+			if e.Repo == repo && (e.Kind == KindIdea || e.Kind == KindWithdrawal) {
+				last = append(last, e)
 			}
-			kept = append(kept, entry)
 		}
-		d.Compass = kept
-		for id := range present {
-			delete(ideas, id)
+		if len(last) == 0 {
+			entries, err := PlanEntries(root, repo, at)
+			if err != nil {
+				return d, err
+			}
+			d.TrailEntries = append(d.TrailEntries, entries...)
+		} else {
+			current := map[string]string{}
+			for _, e := range last {
+				if e.Kind == KindWithdrawal {
+					delete(current, e.Idea)
+				} else if e.Full != "" {
+					current[e.Idea] = e.Full
+				}
+			}
+			for _, e := range ideaEntries(repo, []planRevision{{Time: time.Time{}, Ideas: current}, {Time: at, Ideas: parseIdeas(string(b))}}) {
+				if !e.Time.IsZero() {
+					d.TrailEntries = append(d.TrailEntries, e)
+				}
+			}
 		}
-		additions = append(additions, ideaEntries(repo, []planRevision{{Time: at, Ideas: ideas}})...)
 	}
 	ids := map[string]bool{}
 	for _, item := range d.Compass {
@@ -328,7 +363,15 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 			ids[item.ID] = true
 		}
 	}
-	if len(d.Compass) >= MaxChunks() {
+	d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool { return e.Kind == KindAC })
+	d.TrailEntries = append(d.TrailEntries, acEntries(d.Trail, since)...)
+	for i := range d.TrailEntries {
+		if len(d.TrailEntries[i].Vecs) == 0 {
+			d.TrailEntries[i].Vecs = cached[d.TrailEntries[i].Text]
+		}
+	}
+	d.Paired = true
+	if len(d.Compass)+len(d.TrailEntries) >= MaxChunks() {
 		return d, fmt.Errorf("compass reaches the %d chunk limit", MaxChunks())
 	}
 	err = vectorize(&d, emb)
@@ -472,21 +515,28 @@ func vectorize(d *LiveData, emb embed.Embedder) error {
 	if err != nil {
 		return err
 	}
+	all := append(slices.Clone(d.Compass), d.TrailEntries...)
+	key := func(e Entry) string {
+		if e.Kind == KindMessage && e.Context != "" {
+			return e.Text + "\n" + e.Context
+		}
+		return e.Text
+	}
 	cache := map[string][][]float32{}
-	for i := range d.Compass {
-		e := &d.Compass[i]
+	for i := range all {
+		e := &all[i]
 		if d.Info != info {
 			e.Vecs = nil
 		}
 		if len(e.Vecs) > 0 {
-			cache[e.Text] = e.Vecs
+			cache[key(*e)] = e.Vecs
 		}
 	}
 	var missing []string
-	for _, e := range d.Compass {
-		if _, ok := cache[e.Text]; !ok {
-			cache[e.Text] = nil
-			missing = append(missing, e.Text)
+	for _, e := range all {
+		if _, ok := cache[key(e)]; !ok {
+			cache[key(e)] = nil
+			missing = append(missing, key(e))
 		}
 	}
 	for batch := range slices.Chunk(missing, 256) {
@@ -501,9 +551,11 @@ func vectorize(d *LiveData, emb embed.Embedder) error {
 			cache[text] = v[i]
 		}
 	}
-	for i := range d.Compass {
-		d.Compass[i].Vecs = cache[d.Compass[i].Text]
+	for i := range all {
+		all[i].Vecs = cache[key(all[i])]
 	}
+	copy(d.Compass, all)
+	copy(d.TrailEntries, all[len(d.Compass):])
 	d.Info = info
 	return nil
 }
@@ -538,7 +590,7 @@ type GoalRef struct {
 
 func Ref(e Entry) GoalRef { return GoalRef{e.Repo, e.Kind, e.Idea, e.Hash, e.Session, e.Time} }
 func (r GoalRef) Allowed(scope Scope, now time.Time) bool {
-	return scope.Allows(r.Repo) && (r.Kind != KindMessage || !r.At.Before(now.Add(-retention)))
+	return scope.Allows(r.Repo) && (r.Kind == KindIdea || !r.At.Before(now.Add(-retention)))
 }
 func (r GoalRef) Current(root string, scope Scope, now time.Time) bool {
 	if !r.Allowed(scope, now) {
@@ -558,7 +610,14 @@ func (d LiveData) GoalsCurrent(refs []GoalRef, root string, scope Scope) bool {
 	now := time.Now()
 	checked := map[string]bool{}
 	for _, r := range refs {
-		if r.Kind == KindMessage {
+		if r.Kind == KindAC {
+			if !slices.ContainsFunc(d.Trail, func(v Version) bool {
+				return v.Repo == r.Repo && v.AC == r.Idea && v.Session == r.Session && v.Time.Equal(r.At) && scope.Allows(v.Writer) && textHash(v.Text) == r.Hash
+			}) {
+				return false
+			}
+		}
+		if r.Kind == KindAgent || r.Kind == KindMessage {
 			key := r.Repo + "\x00" + r.Session
 			if _, scoped := d.SourceTurns[key]; !scoped {
 				return false
@@ -569,7 +628,11 @@ func (d LiveData) GoalsCurrent(refs []GoalRef, root string, scope Scope) bool {
 				}
 				checked[key] = true
 			}
-			if !slices.ContainsFunc(d.Compass, func(e Entry) bool {
+			entries := d.Compass
+			if r.Kind == KindAgent {
+				entries = d.TrailEntries
+			}
+			if !slices.ContainsFunc(entries, func(e Entry) bool {
 				return e.Repo == r.Repo && e.Session == r.Session && e.Hash == r.Hash && e.Time.Equal(r.At)
 			}) {
 				return false
@@ -615,6 +678,8 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 	s := newLiveReplay(root)
 	s.scope = scope
 	var t transcript
+	var codex bool
+	var turn, cwd string
 	reader := bufio.NewReader(input)
 	for {
 		line, e := reader.ReadBytes('\n')
@@ -631,6 +696,33 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 		if e != nil {
 			return nil, errors.New("invalid transcript record")
 		}
+		if r.Type == "session_meta" {
+			codex = r.Payload != nil && r.Payload.ID == id && interactiveCodex(r.Payload) && scope.RepoOf(root, r.Payload.Cwd) == repo
+			turn, cwd = "", ""
+			continue
+		}
+		if codex {
+			if next, marker := turnMarker(r, line); marker && (next != turn || r.Type == "turn_context") {
+				turn = next
+				cwd = ""
+				if r.Type == "turn_context" {
+					candidate := codexTurnCwd(line)
+					source := scope.RepoOf(root, candidate)
+					if source == repo || scope.Allows(source) {
+						cwd = candidate
+					} else {
+						clear(s.text)
+					}
+				}
+			}
+			if codexTaskEnded(r, line) {
+				turn, cwd = "", ""
+			}
+			if r.Type == "event_msg" && turn != "" && cwd != "" {
+				t.versions = append(t.versions, s.patchResult(line, cwd, turn, repo, id, r.Timestamp)...)
+			}
+			continue
+		}
 		if !r.read {
 			continue
 		}
@@ -643,7 +735,8 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 	s.endTurn(&t)
 	var versions []Version
 	for _, v := range t.versions {
-		if v.Repo == repo && v.Rebuilt && len(v.Text) <= MaxACBytes && !v.Time.Before(since) {
+		_, safe := planPath(root, root, v.AC, repo, scope)
+		if safe && v.Rebuilt && len(v.Text) <= MaxACBytes && !v.Time.Before(since) {
 			v.Writer = repo
 			versions = append(versions, v)
 		}
@@ -656,7 +749,8 @@ func newLiveReplay(root string) session {
 }
 
 func (s *session) inSource(r record, repo, id string) bool {
-	if r.SessionID == id && filepath.IsAbs(r.Cwd) && s.scope.RepoOf(s.root, r.Cwd) == repo {
+	source := s.scope.RepoOf(s.root, r.Cwd)
+	if r.SessionID == id && filepath.IsAbs(r.Cwd) && (source == repo || s.scope.Allows(source)) {
 		return true
 	}
 	// Never carry an edit base across an unobserved context.
@@ -726,7 +820,7 @@ func (d *LiveData) PublishTrail(snapshot LiveData, root string, now time.Time) e
 		var replay []Version
 		if slices.ContainsFunc(d.Trail, func(v Version) bool { return v.Writer == repo && v.Session == id && !v.Native }) {
 			var err error
-			replay, err = checkpointTrail(path, root, repo, id, now.Add(-retention), snapshot.Positions[key], snapshot.SourceHashes[key], Scope{AllRoot: snapshot.AllRoot})
+			replay, err = checkpointTrail(path, root, repo, id, now.Add(-retention), snapshot.Positions[key], snapshot.SourceHashes[key], Scope{AllRoot: snapshot.AllRoot, Sources: snapshot.Sources})
 			if err != nil {
 				return err
 			}

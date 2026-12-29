@@ -34,10 +34,13 @@ Commands
     the state folder. Print nothing when there is nothing new.
 
   watch
-    Stream private plan questions while allowed sessions are running.
+    Stream local matches for allowed folders outside the in-session pilot.
+
+  opt-in PATH | opt-out PATH
+    Enable or clear in-session findings for this Git work tree.
 
   hook claude|codex
-    Accept a client lifecycle event on stdin. Hooks never send text to a session.
+    Record a client event. A prompt in an opted-in folder can collect a ready note.
 
   watch-service
     Serve live hooks until the last client exits. Hooks normally start this service.

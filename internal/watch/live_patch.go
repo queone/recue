@@ -2,10 +2,12 @@
 package watch
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 var errUnknownPatch = errors.New("patch has no unique known base")
@@ -110,4 +112,64 @@ func (p patchFile) reconstruct(base *string) (string, error) {
 		return "", nil
 	}
 	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// patchResult uses the client's completed patch event. A shell command, a
+// proposed patch or the current contents of a file cannot prove an earlier write.
+func (s *session) patchResult(line []byte, cwd, turn, writer, id string, at time.Time) []Version {
+	var event struct {
+		Payload struct {
+			Type    string
+			Call    string `json:"call_id"`
+			Turn    string `json:"turn_id"`
+			Success bool
+			Changes map[string]struct {
+				Type    string
+				Content *string
+				Diff    string `json:"unified_diff"`
+				Move    string `json:"move_path"`
+			}
+		}
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return nil
+	}
+	p := event.Payload
+	if p.Type != "patch_apply_end" || !p.Success || p.Call == "" || p.Turn != "" && p.Turn != turn {
+		return nil
+	}
+	var versions []Version
+	for file, change := range p.Changes {
+		rel, ok := planPath(s.root, cwd, file, writer, s.scope)
+		if !ok {
+			continue
+		}
+		base := s.text[rel]
+		delete(s.text, rel)
+		var value *string
+		switch change.Type {
+		case "add":
+			value = change.Content
+		case "update":
+			if change.Move != "" {
+				continue
+			}
+			lines := strings.Split(strings.TrimSuffix(change.Diff, "\n"), "\n")
+			if len(lines) >= 2 && strings.HasPrefix(lines[0], "--- ") && strings.HasPrefix(lines[1], "+++ ") {
+				lines = lines[2:]
+			}
+			result, err := (patchFile{operation: "Update", body: lines}).reconstruct(base)
+			if err == nil {
+				value = &result
+			}
+		}
+		if value == nil || len(*value) > MaxACBytes {
+			continue
+		}
+		s.text[rel] = value
+		repo, _ := acRepo(rel)
+		s.writeOrder++
+		versions = append(versions, Version{ToolID: p.Call, Order: s.writeOrder, AC: rel, Repo: repo, Writer: writer, Session: id, Time: at, Text: *value, Rebuilt: true})
+	}
+	return versions
 }

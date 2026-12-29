@@ -32,11 +32,14 @@ type Hook struct {
 	Remote bool            `json:"tool_target_is_remote"`
 }
 type Signal struct {
-	Hook    Hook
-	Client  string
-	PID     int
-	Process string
-	At      time.Time
+	Notice, Outcome string `json:",omitempty"`
+	Receipt         string `json:",omitempty"`
+	Hook            Hook
+	Client          string
+	Writer          string
+	PID             int
+	Process         string
+	At              time.Time
 }
 
 func LastMarker(text string) bool {
@@ -140,7 +143,7 @@ func (d *LiveData) Open(v Version) bool {
 func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error) {
 	h := s.Hook
 	repo := scope.RepoOf(root, h.Cwd)
-	if h.ID == "" || !scope.Allows(repo) || h.Remote {
+	if h.ID == "" || !scope.Allows(repo) || s.Writer != "" && !scope.Allows(s.Writer) || h.Remote {
 		return nil, nil
 	}
 	c := d.Clients[h.ID]
@@ -149,11 +152,12 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 	} else if s.Client != "claude" || (h.Event != "PostToolUse" && h.Event != "Stop") || c.Pending == "" || !s.At.After(c.WriteFence) {
 		return nil, nil
 	}
-	if c.Repo != "" && (c.Repo != repo || c.Transcript != h.Path) {
+	if c.Repo != "" && (c.Repo != repo && !scope.Allows(s.Writer) || c.Transcript != h.Path || c.Client != s.Client) {
 		d.shut(h.ID, s.At)
 		return nil, nil
 	}
 	c.AllRoot = scope.AllRoot
+	c.Sources = scope.Sources
 	c.Repo, c.Transcript, c.Client, c.PID, c.Process = repo, h.Path, s.Client, s.PID, s.Process
 	switch h.Event {
 	case "SessionEnd":
@@ -200,15 +204,15 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				return nil, nil
 			}
 			for _, p := range files {
-				rel, ok := planPath(root, h.Cwd, p.name, repo)
+				rel, ok := planPath(root, h.Cwd, p.name, repo, scope)
 				if !ok {
 					continue
 				}
-				paths[rel] = nil
 				code := map[string]string{"Add": "A", "Update": "M", "Delete": "D"}[p.operation]
 				if !strings.HasPrefix(result, "Exit code: 0\n") || !slices.Contains(strings.Split(result, "\n"), code+" "+p.name) {
 					continue
 				}
+				paths[rel] = nil
 				var base *string
 				if prior := latest(d, rel); prior != nil && prior.Session == h.ID && prior.Rebuilt && prior.Native {
 					base = &prior.Text
@@ -223,7 +227,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 			if json.Unmarshal(h.Input, &in) != nil {
 				return nil, errors.New("unreadable write hook")
 			}
-			rel, ok := planPath(root, h.Cwd, in.FilePath, repo)
+			rel, ok := planPath(root, h.Cwd, in.FilePath, repo, scope)
 			if !ok {
 				return nil, nil
 			}
@@ -281,7 +285,12 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				d.shut(id, s.At)
 			}
 			c.WriteTool = h.ToolID
-			v := Version{AC: path, Repo: repo, Writer: repo, Session: h.ID, Time: s.At, Native: s.Client == "codex"}
+			target, _ := acRepo(path)
+			writer := s.Writer
+			if writer == "" {
+				writer = repo
+			}
+			v := Version{AC: path, ToolID: h.ToolID, Repo: target, Writer: writer, Session: h.ID, Time: s.At, Native: s.Client == "codex"}
 			if text != nil && len(*text) <= MaxACBytes {
 				v.Rebuilt = true
 				v.Text = *text
@@ -374,7 +383,10 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 			if write, ok := c.Writes[confirmed.ToolID]; ok {
 				c.WriteHash = write.Hash
 			}
-			confirmed.Writer = repo
+			confirmed.Writer = s.Writer
+			if confirmed.Writer == "" {
+				confirmed.Writer = repo
+			}
 			c.FinishedWrites = evidence.finished
 			// Reconcile this writer and path only. The verified prefix also tells
 			// us which saved versions lost their evidence when the file changed.
@@ -416,17 +428,31 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 	return nil, nil
 }
 
-func planPath(root, cwd, path, repo string) (string, bool) {
+func planPath(root, cwd, path, repo string, scope Scope) (string, bool) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(cwd, path)
 	}
 	rel, e := filepath.Rel(root, path)
 	r, ok := acRepo(rel)
-	if e != nil || !ok || r != repo {
+	if e != nil || !ok || (r != repo && !scope.Allows(r)) {
 		return "", false
 	}
-	if real, e := filepath.EvalSymlinks(filepath.Dir(path)); e == nil && real != filepath.Dir(path) {
-		return "", false
+	// A historical file may be gone. Check every surviving ancestor and reject
+	// even a dangling link rather than resolving it outside the granted tree.
+	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+		st, err := os.Lstat(cur)
+		if err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		if cur == root {
+			break
+		}
+		if filepath.Dir(cur) == cur {
+			return "", false
+		}
 	}
 	return rel, true
 }
@@ -489,7 +515,7 @@ func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence)
 	folderVerified := false
 	var confirmed Version
 	replay := newLiveReplay(root)
-	replay.scope = Scope{AllRoot: c.AllRoot, resolved: map[string]string{}}
+	replay.scope = Scope{AllRoot: c.AllRoot, Sources: c.Sources, resolved: map[string]string{}}
 	writes := c.Writes
 	if len(writes) == 0 && c.WriteTool != "" && c.Pending != "" {
 		writes = map[string]pendingWrite{c.WriteTool: {c.Pending, c.WriteHash}}

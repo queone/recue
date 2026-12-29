@@ -323,7 +323,7 @@ func TestLiveRefreshRestart(t *testing.T) {
 	if err != nil || e.count != 1 || len(d.Trail) != 1 {
 		t.Fatalf("restart: %v %d", err, e.count)
 	}
-	if !strings.Contains(d.Compass[0].Text, "preview") || d.Compass[0].Repo != "other" {
+	if !strings.Contains(d.TrailEntries[0].Text, "preview") || d.TrailEntries[0].Repo != "other" {
 		t.Fatal("lost provenance")
 	}
 }

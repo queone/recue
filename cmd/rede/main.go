@@ -12,7 +12,7 @@ import (
 	"github.com/queone/rede/internal/embed"
 )
 
-const programVersion = "0.9.0"
+const programVersion = "0.10.0"
 
 const (
 	programName = "rede"
@@ -32,7 +32,7 @@ func (e usageError) Error() string { return e.msg }
 // commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"install": {}, "doc": {}, "event": {}, "hook": {}, "watch-service": {}, "watch": {}, "missed": {},
+	"install": {}, "doc": {}, "event": {}, "hook": {}, "watch-service": {}, "opt-in": {}, "opt-out": {}, "watch": {}, "missed": {},
 	// The embedding child, which help leaves out.
 	embed.WorkerCommand: {},
 	"notes":             {"-a": "all", "--all": "all"},
@@ -147,7 +147,7 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 			return err
 		}
 		return embed.Serve(os.Stdin, stdout)
-	case "hook", "watch-service", "watch", "missed":
+	case "hook", "opt-in", "opt-out", "watch-service", "watch", "missed":
 		return liveCommand(cmd, pos, stdout)
 	case "event":
 		if err := want(cmd, pos, 2, "REPO TAG"); err != nil {

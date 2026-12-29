@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/queone/rede/internal/watch"
+)
+
+func TestHookDeadlineIndependentOfIndex(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	p := pilot{disk: watch.LiveStore{Dir: t.TempDir()},
+		root:  root,
+		state: t.TempDir()}
+	scope := watch.Scope{Sources: []string{"a", "b"}}
+	must(t, privateJSON(filepath.Join(p.state, watch.ScopeFile), scope))
+	must(t, os.MkdirAll(filepath.Join(p.root, "a", ".git"), 0700))
+	must(t, p.setOpt(filepath.Join(p.root, "a"), true))
+	for _, size := range []string{"small", "near limit"} {
+		err := p.disk.Update(func(d *watch.LiveData) error {
+			d.Paired = true
+			if size == "near limit" {
+				// One valid generation occupies almost half the budget, leaving room for
+				// the next atomic generation. Its raw vector data occupies 124 MiB.
+				vector := make([]float32, 1024)
+				windows := make([][]float32, 31*1024)
+				for i := range windows {
+					windows[i] = vector
+				}
+				d.TrailEntries = []watch.Entry{{Kind: watch.KindAgent, Repo: "b", Vecs: windows}}
+			}
+			return nil
+		})
+		must(t, err)
+		t.Run(size, func(t *testing.T) {
+			lock, err := os.Open(filepath.Join(p.disk.Dir, "lock"))
+			must(t, err)
+			defer lock.Close()
+			must(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX))
+			for _, client := range []string{"claude", "codex"} {
+				session := client + size
+				stop := watch.Signal{Client: client, Writer: "a", At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: session, Cwd: filepath.Join(p.root, "a"), Turn: "first"}}
+				record := func(s watch.Signal) string {
+					t.Helper()
+					start := time.Now()
+					out, err := p.recordHook(s, scope)
+					must(t, err)
+					if elapsed := time.Since(start); elapsed >= time.Second {
+						t.Fatalf("%s %s took %v", client, s.Hook.Event, elapsed)
+					}
+					return out
+				}
+				record(stop)
+				note := watch.PrivateOrigin + " source session cited"
+				must(t, p.finishTurn(stop, "a", "", note, []string{"b"}))
+				prompt := stop
+				prompt.At = time.Now()
+				prompt.Hook.Event = "UserPromptSubmit"
+				prompt.Hook.Turn = "second"
+				other := prompt
+				other.Hook.ID += "other"
+				if record(other) != "" {
+					t.Fatal("wrong session received note")
+				}
+				got := record(prompt)
+				var out bytes.Buffer
+				must(t, hookContext(&out, got))
+				var result struct {
+					HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+				}
+				must(t, json.Unmarshal(out.Bytes(), &result))
+				if result.HookSpecificOutput.AdditionalContext != note || result.HookSpecificOutput.HookEventName != "UserPromptSubmit" || record(prompt) != "" {
+					t.Fatal("prompt receipt", out.String())
+				}
+				stop.Hook.Turn = "second"
+				stop.At = time.Now()
+				record(stop)
+				prompt.Hook.Turn = "third"
+				prompt.At = time.Now()
+				if record(prompt) != "" {
+					t.Fatal("unfinished note delivered")
+				}
+				must(t, p.finishTurn(stop, "a", "", note, []string{"b"}))
+				prompt.Hook.Turn = "fourth"
+				prompt.At = time.Now()
+				if record(prompt) != "" {
+					t.Fatal("late note carried forward")
+				}
+				var log bytes.Buffer
+				must(t, p.listTurns(&log))
+				if !strings.Contains(log.String(), "session "+session+" turn second late") {
+					t.Fatal(log.String())
+				}
+			}
+		})
+	}
+}
+
+// Drive the same persistent event queue as a verified client and inspect the
+// recording judge. The staged fixtures do not count as an ordinary-use result.
+func TestOrdinaryTurnDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		client, source, dest string
+		opt                  bool
+		outcome              string
+	}{
+		{"codex", ".", "alpha", true, "ready"},
+		{"claude", "alpha", ".", true, "ready"},
+		{"claude", "alpha", ".", false, "local question"},
+		{"codex", ".", "alpha", false, "local statement"},
+		{"codex", ".", "alpha", true, "revoked"},
+		{"codex", ".", "alpha", true, "local match only"},
+		{"codex", ".", "alpha", true, "no verified turn"},
+		{"codex", ".", "alpha", true, "daily cap"},
+	} {
+		name := tc.client + "-" + strings.ReplaceAll(tc.outcome, " ", "-")
+		t.Run(name, func(t *testing.T) {
+			args := []string{conflict}
+			if tc.outcome == "revoked" {
+				args = append(args, "REDE_FAKE_REVOKE_ON_QUERY=1")
+			}
+			l := startLive(t, args...)
+			// This fixture tests a valid whole-directory grant. Other tests cover linked plans.
+			must(t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
+			l.git(l.root, "init", "-q")
+			grant := watch.Scope{AllRoot: l.root}
+			must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": l.root}))
+			p := pilot{root: l.root, state: l.state, disk: l.disk}
+			cwd := filepath.Join(l.root, tc.dest)
+			if tc.opt {
+				l.okW(nil, "opt-in", cwd)
+			}
+			at := time.Now().Add(-time.Minute)
+			stamp := func(i int) string { return at.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano) }
+			l.claudeSession("source", tc.source, "cli", user(stamp(0), "remember this"), reply(stamp(1), "For alpha AC7 keep manifest"))
+			final := "For alpha AC7 omit manifest?"
+			if tc.outcome == "local match only" || tc.outcome == "local statement" {
+				final = "For alpha AC7 the manifest is complete."
+			}
+			var file string
+			if tc.client == "claude" {
+				row := reply(stamp(4), final)
+				row["message"].(rec)["stop_reason"] = "end_turn"
+				l.claudeSession("recipient", tc.dest, "cli", user(stamp(3), "outline the change"), row)
+				file = l.claudePath("recipient", tc.dest)
+			} else {
+				file = filepath.Join(l.codex, "sessions", "recipient.jsonl")
+				data := fmt.Sprintf(`{"type":"session_meta","timestamp":%q,"payload":{"id":"recipient","cwd":%q,"source":"cli","originator":"codex-tui"}}
+{"type":"turn_context","payload":{"turn_id":"one","cwd":%q}}
+{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"outline the change"}]}}
+{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%q}]}}
+`, stamp(2), cwd, cwd, stamp(3), stamp(4), final)
+				write(t, file, data)
+			}
+			stop := watch.Signal{Client: tc.client, Writer: tc.dest, At: time.Now(), PID: l.pid, Process: l.stamp, Hook: watch.Hook{Event: "Stop", Last: final, Turn: "one", Cwd: cwd, Path: file, ID: "recipient"}}
+			if tc.outcome == "no verified turn" {
+				stop.Hook.Last = "Different final reply?"
+			}
+			if tc.outcome == "daily cap" {
+				l.writeLog(dailyCalls, time.Now())
+			}
+			_, err := p.recordHook(stop, grant)
+			must(t, err)
+			if tc.outcome == "local match only" || tc.outcome == "no verified turn" || tc.outcome == "daily cap" {
+				until(t, func() bool {
+					var log bytes.Buffer
+					err := p.listTurns(&log)
+					return err == nil && strings.Contains(log.String(), tc.outcome)
+				})
+				if !strings.Contains(l.okW(nil, "log"), tc.outcome) || len(l.calls()) != 0 {
+					t.Fatalf("missing logged outcome %q or unexpected judge call", tc.outcome)
+				}
+				return
+			}
+			if tc.outcome == "revoked" {
+				// Revoking every source ends the service only after its active jobs finish.
+				until(t, func() bool {
+					b, err := os.ReadFile(filepath.Join(l.state, watch.ScopeFile))
+					if err != nil || string(b) != `{"sources":[]}` {
+						return false
+					}
+					_, err = os.Stat(l.socket)
+					return os.IsNotExist(err)
+				})
+				if len(l.calls()) != 0 {
+					t.Fatal("revoked evidence reached the judge")
+				}
+				return
+			}
+			until(t, func() bool { d, e := l.disk.Read(); return e == nil && len(d.Notices) == 1 })
+			if tc.opt && (len(l.calls()) != 1 || !strings.Contains(l.lastInput(), "keep manifest") || !strings.Contains(l.lastInput(), "outline the change")) {
+				t.Fatal(l.lastInput())
+			}
+			var terminal bytes.Buffer
+			must(t, p.show(&terminal))
+			prompt := stop
+			prompt.Hook.Event = "UserPromptSubmit"
+			prompt.Hook.Turn = "two"
+			prompt.At = time.Now()
+			out, err := p.recordHook(prompt, grant)
+			must(t, err)
+			if tc.opt {
+				if terminal.Len() != 0 || !strings.Contains(out, watch.PrivateOrigin) || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
+					t.Fatalf("injection %q, terminal %q", out, terminal.String())
+				}
+			} else if len(l.calls()) != 0 || out != "" || !strings.Contains(terminal.String(), "Local matches") || !strings.Contains(terminal.String(), "source") || !strings.Contains(terminal.String(), "keep manifest") {
+				t.Fatal("terminal route", out, terminal.String())
+			}
+		})
+	}
+}
