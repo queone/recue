@@ -4,6 +4,22 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.7.0
+
+Decisions:
+
+- Embed on Metal with a pinned llama.cpp build and GGUF model, so rede needs no Python or CPU runtime.
+- Bind llama.cpp with rede's own purego code, because yzma's libffi package runs in every rede process and writes to the user cache.
+- Embed in a child process, so a timeout or crash cannot stop the watcher.
+- Check each download's size and SHA-256 before publishing, and ask once. This replaces reusing working Python and model files.
+- Drop the Python and model settings from hooks; leave the old environment for the user.
+
+Risks:
+
+- rede requires llama.cpp to report N/N layers offloaded to Metal; individual operations may still run on the CPU.
+- Q8 scores can differ from bf16 scores; REDE_MATCH_MIN stays 0.80.
+- A failed setup leaves embedding unavailable until rede install succeeds.
+
 ## v0.6.0
 
 Decisions:

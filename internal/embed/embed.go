@@ -1,14 +1,12 @@
 // Package embed turns texts into embeddings, lists of numbers that stand for their meaning, with a local
-// model run by a short Python script. No text leaves the Mac.
+// model that a pinned llama.cpp build runs on the Mac's GPU. No text leaves the Mac.
 package embed
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -17,13 +15,10 @@ import (
 	"time"
 )
 
-//go:embed embed.py
-var script string
+// WorkerCommand is the hidden rede command that runs the embedding child.
+const WorkerCommand = "embed-worker"
 
-// DefaultModel is the embedding model when $REDE_EMBED_MODEL is unset.
-const DefaultModel = "mlx-community/bge-small-en-v1.5-bf16"
-
-// Info names the package, model and model revision that made a set of vectors. Vectors from different
+// Info names the runtime, model and model revision that made a set of vectors. Vectors from different
 // Info values cannot be compared.
 type Info struct {
 	Package  string `json:"package"`
@@ -36,35 +31,33 @@ type Embedder interface {
 	Embed(texts []string) (Info, [][][]float32, error)
 }
 
-// Proc runs the embedder process: $REDE_TEST_EMBED when set, for tests, else $REDE_PYTHON with the script.
+// Proc runs the embedding child, a rede process, or $REDE_TEST_EMBED for tests. A Timeout above zero
+// kills a child that runs longer.
 type Proc struct{ Timeout time.Duration }
 
-// FromEnv returns the embedder the environment names, or an error that says how to set one up.
-func FromEnv() (Embedder, error) {
-	if os.Getenv("REDE_TEST_EMBED") != "" {
-		return Proc{}, nil
-	}
-	if os.Getenv("REDE_PYTHON") == "" {
-		return nil, errors.New("REDE_PYTHON is not set; make the venv the README describes and set REDE_PYTHON " +
-			"to its python")
-	}
-	return Proc{}, nil
-}
+// FromEnv returns the embedder. Setup problems surface on the first call, with the fix.
+func FromEnv() (Embedder, error) { return Proc{}, nil }
 
-func model() string {
-	if m := os.Getenv("REDE_EMBED_MODEL"); m != "" {
-		return m
-	}
-	return DefaultModel
-}
-
-// Embed runs the process once with texts and returns its info and each text's vectors, each scaled to
+// Embed runs the child once with texts and returns its info and each text's vectors, each scaled to
 // length 1.
 func (p Proc) Embed(texts []string) (Info, [][][]float32, error) {
-	return p.embed(texts, os.Getenv("REDE_PYTHON"), model(), os.Environ(), os.Getenv("REDE_TEST_EMBED"))
+	info, _, vecs, err := p.embed(texts)
+	return info, vecs, err
 }
 
-func (p Proc) embed(texts []string, python, modelID string, env []string, testCmd string) (Info, [][][]float32, error) {
+// childEnv drops ggml settings that could make the library load other files.
+func childEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GGML_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func (p Proc) embed(texts []string) (Info, string, [][][]float32, error) {
 	ctx := context.Background()
 	if p.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -72,12 +65,20 @@ func (p Proc) embed(texts []string, python, modelID string, env []string, testCm
 		defer cancel()
 	}
 	var cmd *exec.Cmd
-	if testCmd != "" {
-		cmd = exec.CommandContext(ctx, testCmd, modelID)
+	if test := os.Getenv("REDE_TEST_EMBED"); test != "" {
+		pins, err := ActivePins()
+		if err != nil {
+			return Info{}, "", nil, err
+		}
+		cmd = exec.CommandContext(ctx, test, pins.Info.Model)
 	} else {
-		cmd = exec.CommandContext(ctx, python, "-I", "-B", "-c", script, modelID)
+		exe, err := os.Executable()
+		if err != nil {
+			return Info{}, "", nil, err
+		}
+		cmd = exec.CommandContext(ctx, exe, WorkerCommand)
 	}
-	cmd.Env = append(env, "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1")
+	cmd.Env = childEnv(os.Environ())
 	var in bytes.Buffer
 	for _, t := range texts {
 		b, _ := json.Marshal(map[string]string{"text": t})
@@ -89,19 +90,19 @@ func (p Proc) embed(texts []string, python, modelID string, env []string, testCm
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return Info{}, nil, fmt.Errorf("the embedder failed: %v%s", err, tail(stderr.String()))
+		return Info{}, "", nil, fmt.Errorf("the embedder failed: %v%s", err, tail(stderr.String()))
 	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
-	var info Info
-	if !sc.Scan() || json.Unmarshal(sc.Bytes(), &info) != nil || info.Model == "" {
-		return Info{}, nil, fmt.Errorf("the embedder printed no info line%s", tail(stderr.String()))
+	var line infoLine
+	if !sc.Scan() || json.Unmarshal(sc.Bytes(), &line) != nil || line.Model == "" {
+		return Info{}, "", nil, fmt.Errorf("the embedder printed no info line%s", tail(stderr.String()))
 	}
 	vecs := make([][][]float32, 0, len(texts))
 	for sc.Scan() {
 		var ws [][]float32
 		if err := json.Unmarshal(sc.Bytes(), &ws); err != nil || len(ws) == 0 || len(ws[0]) == 0 {
-			return Info{}, nil, fmt.Errorf("the embedder printed a line that is no list of vectors")
+			return Info{}, "", nil, fmt.Errorf("the embedder printed a line that is no list of vectors")
 		}
 		for i := range ws {
 			ws[i] = Normalize(ws[i])
@@ -109,10 +110,10 @@ func (p Proc) embed(texts []string, python, modelID string, env []string, testCm
 		vecs = append(vecs, ws)
 	}
 	if len(vecs) != len(texts) {
-		return Info{}, nil, fmt.Errorf("the embedder gave %d vectors for %d texts%s", len(vecs), len(texts),
+		return Info{}, "", nil, fmt.Errorf("the embedder gave %d vectors for %d texts%s", len(vecs), len(texts),
 			tail(stderr.String()))
 	}
-	return info, vecs, nil
+	return line.Info, line.Device, vecs, nil
 }
 
 // Normalize scales v to length 1, so a dot product is the cosine similarity.

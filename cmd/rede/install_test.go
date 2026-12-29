@@ -33,7 +33,7 @@ func candidateProxy(t *testing.T, base string) string {
 	f, e := os.Create(filepath.Join(dir, version+".zip"))
 	must(t, e)
 	z := zip.NewWriter(f)
-	for _, tree := range []string{"go.mod", "cmd", "internal"} {
+	for _, tree := range []string{"go.mod", "go.sum", "cmd", "internal"} {
 		must(t, filepath.WalkDir(filepath.Join(root, tree), func(path string, d fs.DirEntry, e error) error {
 			if e != nil {
 				return e
@@ -41,7 +41,7 @@ func candidateProxy(t *testing.T, base string) string {
 			if d.IsDir() || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			if !strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".py") && d.Name() != "go.mod" {
+			if !strings.HasSuffix(path, ".go") && d.Name() != "go.mod" && d.Name() != "go.sum" {
 				return nil
 			}
 			rel, e := filepath.Rel(root, path)
@@ -98,8 +98,11 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		must(t, exec.Command("/bin/chmod", "+a", "everyone allow readattr", cfg).Run())
 	}
-	proxy := candidateProxy(t, filepath.Join(base, "proxy"))
-	env := []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "GOCACHE=" + strings.TrimSpace(string(cache)), "GOBIN=" + bin, "GOPROXY=" + proxy, "GOSUMDB=off", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + filepath.Dir(cfg), "CODEX_HOME=" + filepath.Dir(codex), "REDE_PYTHON=" + filepath.Join(home, "missing python")}
+	// Dependencies come from the local module cache, which serves as a file proxy.
+	modcache, e := exec.Command("go", "env", "GOMODCACHE").Output()
+	must(t, e)
+	proxy := candidateProxy(t, filepath.Join(base, "proxy")) + ",file://" + filepath.Join(strings.TrimSpace(string(modcache)), "cache", "download")
+	env := []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "GOCACHE=" + strings.TrimSpace(string(cache)), "GOBIN=" + bin, "GOPROXY=" + proxy, "GOSUMDB=off", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + filepath.Dir(cfg), "CODEX_HOME=" + filepath.Dir(codex)}
 	run := func(input string, extra []string, args ...string) (string, error) {
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = home
@@ -213,12 +216,10 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	oldHooks, e := os.ReadFile(cfg)
 	must(t, e)
 	write(t, filepath.Join(home, ".local/state/rede", watch.ScopeFile), `{"sources":["different"]}`)
-	_, e = run("", []string{"REDE_ROOT=", "REDE_STATE=", "CLAUDE_CONFIG_DIR=", "CODEX_HOME=", "REDE_PYTHON="}, binary, "install")
+	_, e = run("", []string{"REDE_ROOT=", "REDE_STATE=", "CLAUDE_CONFIG_DIR=", "CODEX_HOME="}, binary, "install")
 	must(t, e)
 	gotHooks, e := os.ReadFile(cfg)
 	must(t, e)
-	// A saved missing Python now falls back to the private setup path.
-	oldHooks = bytes.ReplaceAll(oldHooks, []byte("missing python"), []byte(".local/share/rede/venv/bin/python"))
 	if !bytes.Equal(oldHooks, gotHooks) {
 		t.Fatal("upgrade rebound hooks")
 	}
@@ -249,7 +250,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 		t.Fatal(out, e)
 	}
 	// Observe the environment at the configured executable, after the bootstrap has exited.
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$REDE_ROOT\" \"$REDE_STATE\" \"$REDE_PYTHON\" \"$1\" \"$2\"\n"
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$REDE_ROOT\" \"$REDE_STATE\" \"$1\" \"$2\"\n"
 	must(t, os.WriteFile(binary, []byte(stub), 0755))
 	for _, pair := range [][2]string{{cfg, "claude"}, {codex, "codex"}} {
 		cmd := exec.Command("/bin/sh", "-c", check(pair[0], pair[1]))
@@ -258,7 +259,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 		must(t, e)
 		canon, e := filepath.EvalSymlinks(root)
 		must(t, e)
-		if string(b) != fmt.Sprintf("%s\n%s\n%s\nhook\n%s\n", canon, stateDir, filepath.Join(home, "missing python"), pair[1]) {
+		if string(b) != fmt.Sprintf("%s\n%s\nhook\n%s\n", canon, stateDir, pair[1]) {
 			t.Fatal(string(b))
 		}
 	}

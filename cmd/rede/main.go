@@ -8,9 +8,11 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/queone/rede/internal/embed"
 )
 
-const programVersion = "0.6.0"
+const programVersion = "0.7.0"
 
 const (
 	programName = "rede"
@@ -31,10 +33,12 @@ func (e usageError) Error() string { return e.msg }
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
 	"install": {}, "doc": {}, "event": {}, "hook": {}, "watch-service": {}, "watch": {}, "missed": {},
-	"notes":    {"-a": "all", "--all": "all"},
-	"close":    {},
-	"log":      {},
-	"backtest": {"--transcripts": "transcripts", "--cases": "cases", "--judge": "judge", "--max-calls": "max-calls"},
+	// The embedding child, which help leaves out.
+	embed.WorkerCommand: {},
+	"notes":             {"-a": "all", "--all": "all"},
+	"close":             {},
+	"log":               {},
+	"backtest":          {"--transcripts": "transcripts", "--cases": "cases", "--judge": "judge", "--max-calls": "max-calls"},
 }
 
 // valueFlags are the flags that take the next argument as their value.
@@ -138,6 +142,11 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 			return err
 		}
 		return install(os.Stdin, stdout)
+	case embed.WorkerCommand:
+		if err := want(cmd, pos, 0, ""); err != nil {
+			return err
+		}
+		return embed.Serve(os.Stdin, stdout)
 	case "hook", "watch-service", "watch", "missed":
 		return liveCommand(cmd, pos, stdout)
 	case "event":

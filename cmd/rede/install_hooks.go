@@ -55,16 +55,18 @@ func ownedHook(command, client string) bool {
 	}
 	if len(args) > 0 && args[0] == "env" {
 		args = args[1:]
-		for _, name := range []string{"REDE_ROOT", "REDE_STATE", "REDE_PYTHON", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		// Older hooks also bind REDE_PYTHON, REDE_EMBED_MODEL and HF_HUB_CACHE; a
+		// reinstall replaces them.
+		for _, name := range []string{"REDE_ROOT", "REDE_STATE", "?REDE_PYTHON", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+			"?REDE_EMBED_MODEL", "?HF_HUB_CACHE"} {
+			optional := strings.HasPrefix(name, "?")
+			name = strings.TrimPrefix(name, "?")
 			if len(args) == 0 || !strings.HasPrefix(args[0], name+"=") {
+				if optional {
+					continue
+				}
 				return false
 			}
-			args = args[1:]
-		}
-		if len(args) > 0 && strings.HasPrefix(args[0], "REDE_EMBED_MODEL=") {
-			args = args[1:]
-		}
-		if len(args) > 0 && strings.HasPrefix(args[0], "HF_HUB_CACHE=") {
 			args = args[1:]
 		}
 	}

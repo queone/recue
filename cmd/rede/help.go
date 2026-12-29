@@ -20,7 +20,7 @@ Commands
     Remove only rede hook commands from the user settings named during setup.
 
   doc
-    Check the watcher runtime, cached model and an offline embedding. Change no files.
+    Check the pinned library and model and one offline embedding. Change no files.
 
   event REPO TAG
     Read the facts about REPO's release TAG and about each repository under the
@@ -84,9 +84,6 @@ Environment
                              ~/.local/state/rede).
   REDE_SESSION               The session that reads notes (default
                              $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID).
-  REDE_PYTHON                The venv python that runs the embedding model.
-  REDE_EMBED_MODEL           The embedding model (default
-                             mlx-community/bge-small-en-v1.5-bf16).
   REDE_MATCH_MIN             The score threshold (default 0.80).
   REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 

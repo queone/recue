@@ -43,7 +43,11 @@ func fakeVector(text string) []float64 {
 // records each run in $REDE_FAKE_LOG. A text holding @split has two windows: one unrelated to every other
 // text, then the vector of its tags; an AC's first window differs from a goal's.
 func fakeEmbed() int {
-	fmt.Printf(`{"package":"fake 1","model":%q,"revision":"r1"}`+"\n", os.Args[1])
+	device := `,"device":"MTL0"`
+	if os.Getenv("REDE_FAKE_EMBED") == "nometal" {
+		device = ""
+	}
+	fmt.Printf(`{"package":"fake 1","model":%q,"revision":"r1"%s}`+"\n", os.Args[1], device)
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	n := 0
@@ -58,6 +62,9 @@ func fakeEmbed() int {
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
 		ws := [][]float64{fakeVector(in.Text)}
+		if os.Getenv("REDE_FAKE_EMBED") == "zero" {
+			ws = [][]float64{{0, 0}}
+		}
 		if strings.Contains(in.Text, "@split") {
 			first := []float64{0, 0, 0, 0, 1}
 			if strings.Contains(in.Text, "@ac") {

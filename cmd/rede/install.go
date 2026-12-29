@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/queone/rede/internal/agent"
-	"github.com/queone/rede/internal/embed"
 	"github.com/queone/rede/internal/state"
 	"github.com/queone/rede/internal/watch"
 )
@@ -243,28 +242,11 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	local, err := inspectRuntime(home, prior)
-	if err != nil {
-		return err
-	}
+	local := inspectRuntime(home)
 	local.report(out)
 	setupErr := local.setup(reader, out)
-	python := local.python
-	model := firstValue(os.Getenv("REDE_EMBED_MODEL"), prior["REDE_EMBED_MODEL"])
-	cache := local.cache
-	if local.Package == "" && local.explicit == "" {
-		python = filepath.Join(local.venv, "bin", "python")
-	}
-	if local.Dimensions == 0 && prior["REDE_PYTHON"] != "" {
-		oldCache := prior["HF_HUB_CACHE"]
-		oldModel := prior["REDE_EMBED_MODEL"]
-		// Legacy hooks inherited their cache from the client. Preserve that binding
-		// even if the install shell cannot reproduce the client's cache location.
-		previous := embed.CheckLocal(prior["REDE_PYTHON"], firstValue(oldModel, embed.DefaultModel), firstValue(oldCache, local.cache))
-		if previous.Dimensions > 0 || oldCache == "" && previous.Package != "" {
-			python, model, cache = prior["REDE_PYTHON"], oldModel, oldCache
-			fmt.Fprintln(out, "Keeping the previous Python, model and cache settings for client hooks.")
-		}
+	if st, e := os.Lstat(local.venv); e == nil && st.IsDir() {
+		fmt.Fprintln(out, "rede no longer uses the Python environment at", local.venv)
 	}
 	env := os.Environ()
 	claude, err := filepath.Abs(agent.ClaudeHome(env))
@@ -275,13 +257,7 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	settings := []string{"REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "REDE_PYTHON=" + python, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
-	if model != "" {
-		settings = append(settings, "REDE_EMBED_MODEL="+model)
-	}
-	if cache != "" {
-		settings = append(settings, "HF_HUB_CACHE="+cache)
-	}
+	settings := []string{"REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
 	saved := map[string]string{}
 	for _, kv := range settings {
 		k, v, _ := strings.Cut(kv, "=")

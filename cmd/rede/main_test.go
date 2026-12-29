@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/queone/rede/internal/embed"
 	"github.com/queone/rede/internal/notes"
 )
 
@@ -32,6 +33,10 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeEmbed())
 	}
 	if os.Getenv("REDE_TEST_ROLE") == "rede" {
+		// Only this test binary reads REDE_TEST_PINS; the shipped rede always uses its release pins.
+		if p := os.Getenv("REDE_TEST_PINS"); p != "" {
+			embed.UseTestPins(p)
+		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())

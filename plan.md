@@ -2,7 +2,7 @@
 
 ## Ideas To Explore
 
-Highest IE number used: 10
+Highest IE number used: 11
 
 ### Deferred
 
@@ -25,10 +25,30 @@ Highest IE number used: 10
     changed goal wording. Check whether the log distinguishes a slow acknowledgment
     from a lost event, explains skipped stops and describes offline pruning correctly.
     Verify that expired metadata is pruned while replay protection still works.
+  - Evidence of a slow acknowledgment: Codex showed `Hook failed` on three prompts on
+    December 28. Each prompt reached Codex. Each `UserPromptSubmit` hook exited 1 after
+    about one second, and the watcher's latest error for the session was `i/o timeout`.
+    In `cmd/rede/live.go`, one 1-second deadline covers the dial, the greeting and the
+    reply after the watcher handles the event. The error does not say which wait expired,
+    and the hook also pauses the repository. Before changing the timeout, find out which
+    wait expired and whether the watcher recorded each prompt, so a warning tells the
+    user whether an event was lost or its reply was late.
+  - All three prompts appear in the watcher's index, but transcript catch-up could
+    explain that, so live receipt stays unknown for them. In a later Codex session,
+    the watcher saved the matching turn ID and hook timestamp, and the hook timed out
+    after 1.044 seconds. That confirms live receipt for that one event.
+  - The plan for the Python-free embedder was open for about six minutes in Claude
+    Code, and the watcher recorded no plan stop or notice. The cause is open.
   - For replay scoring, label conflicts and agreements, set pass marks before scoring,
     and calibrate on separate plans. On held-out plans, report missed goals and false
     warnings separately; count unreconstructed plans as misses and incomplete inputs
     as inconclusive.
+
+- IE11: Consider a Swift embedding helper built on `ml-explore/mlx-swift-lm`'s
+  `MLXEmbedders`, which runs `BAAI/bge-small-en-v1.5` on MLX, if `rede` comes to
+  fine-tune its embedding model on real data. `llama.cpp` runs models but does not
+  train them. A `gavel` repository builds one stack, so the helper would live in a
+  child repository. Deferred until fine-tuning is planned.
 
 ### Open
 
@@ -46,3 +66,7 @@ Highest IE number used: 10
   undecided. If the user already knows, stay quiet. The user chooses what to do.
   Plan approval is the first place to try this. Use timely notices, needless
   interruptions and missed connections from live use to choose what to tune next.
+  - Test: one ordinary Codex session started in the `rede` checkout. It passes when
+    `rede` shows a useful, cited finding from another session inside Codex before
+    the user approves the plan, without the user asking for a review or relaying it.
+    A notice shown only in `rede watch` does not pass.

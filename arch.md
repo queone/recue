@@ -264,12 +264,19 @@ read-only and advisory.
   by the run. An idea that a revision no longer holds gets a dated withdrawal. A missing `plan.md`, or one
   that is not a regular file inside its repository, holds no ideas. The history comes from `git rev-parse`,
   `log`, `ls-tree` and `show`, run as in `### Facts`.
-- Embeddings: `$REDE_PYTHON`, a venv's Python, runs a script built into `rede` with the model
-  `$REDE_EMBED_MODEL`, offline, and with `-I -B`, so it neither imports from the current folder nor writes
-  bytecode. A text's vector is the model's first-token state, as BGE models specify. A text past the
-  model's 512-token limit, special tokens included, is split into token windows, each with its own vector,
-  so no words are dropped. A missing or failing Python stops the run with one error line. Each vector is
-  scaled to length 1, so a score is the cosine similarity of two texts.
+- Embeddings: a child `rede` process embeds each batch with a pinned `llama.cpp` build, loaded through
+  rede's own `purego` binding with no cgo, and a pinned Q8 GGUF copy of `BAAI/bge-small-en-v1.5`. The
+  parent passes texts as JSON lines and can kill the child at its timeout, so a library crash cannot stop the watcher. A text's
+  vector is the model's first-token state (CLS pooling), as BGE models specify. Session text is tokenized
+  as plain text and never parsed into control tokens. A text past the model's 512-token limit, special
+  tokens included, is split into token windows, each with its own vector, so no words are dropped. The
+  child opens `libllama` by its absolute path in the pinned folder, drops `GGML_` settings and searches
+  for no backends. rede selects the Metal device and requires `llama.cpp` to report N/N layers offloaded
+  when loading the model, before any inference. Individual operations may still run on the CPU.
+  A missing or failing runtime stops the run with one error line. Each vector is scaled to length 1, so
+  a score is the cosine similarity of two texts. Vectors carry the runtime, model and revision that made
+  them; when these change, the next refresh re-embeds every goal and old trail vectors are recomputed
+  when next needed.
 - Limit: before it embeds anything, the run counts the chunks to embed: every goal chunk, and every chunk
   of each version it scores. At or above `REDE_BACKTEST_MAX_CHUNKS`, default 50,000, it embeds nothing and
   says so. Each run prints the chunks it found, the chunks it embedded and its elapsed time. A run with
@@ -280,28 +287,28 @@ read-only and advisory.
 
 The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. It merges
 the five watcher events in Claude Code's settings.json and Codex's hooks.json for clients
-found on PATH. The commands bind the root, state, Python and client homes to absolute paths.
+found on PATH. The commands bind the root, state and client homes to absolute paths.
 A private install.json in the user's local rede data folder remembers those paths for future installs.
 A retry picks up missing clients and retains existing settings. Resolve any reported settings
 error before retrying. A custom command naming rede is left for the adopter to reconcile.
 Commands that call an external script without naming rede keep their existing registration.
 
-`rede doc` and `rede install` inspect Python, import the embedding package, resolve the
-selected model snapshot offline and embed one fixed string. No session evidence goes to the
-probe. The diagnostic exits nonzero unless it produces a finite, nonzero vector on Apple Silicon.
-An explicit REDE_PYTHON selects one interpreter. Otherwise rede tries the saved interpreter,
-its private environment and Python on PATH. A usable runtime can fetch a missing snapshot.
-HF_HUB_CACHE overrides the older HUGGINGFACE_HUB_CACHE and the hub directory under HF_HOME.
-The installer records the selected cache and binds it into future hooks.
+`rede doc` and `rede install` check each pinned file's size and SHA-256 in the local data folder that
+holds install.json, then embed one fixed string offline with the same child the watcher runs. No session
+evidence goes to the probe. The diagnostic exits nonzero unless it produces a finite vector of length 1,
+from a child that passed the Metal check, on Apple Silicon. A missing part can be downloaded; a part that
+differs from its pin is named with the command to remove it, and setup leaves it alone.
 
-After scope selection, the installer asks once before provisioning missing components.
-It creates a private environment with python3.15 when needed, pins mlx-embeddings there and
-uses the Hugging Face Python library to fetch missing files. A complete snapshot that fails
-to load needs manual repair. Decline or EOF skips setup and continues hook registration.
-An approved setup failure exits nonzero and hook registration reports its result separately.
-If a replacement fails its probe, the installer keeps the previous working runtime settings.
-Older hooks that inherited their client's cache keep that behavior during a failed replacement.
-An interrupted private environment creation can resume on the next approved install.
+After scope selection, the installer asks once before downloading missing parts: the `llama.cpp`
+b13368 macOS archive from GitHub and the model file from Hugging Face, each over HTTPS with a deadline.
+It rejects a body shorter or longer than its pinned size or with another SHA-256. From the archive it
+keeps only the pinned libraries and their license, under the names the libraries load, and skips every
+other entry. Each part is staged in a hidden folder and published by one rename after every check
+passes; a stage that an interrupted setup left is removed after an hour. Decline or EOF skips setup and
+continues hook registration. An approved setup failure exits nonzero and hook registration reports its
+result separately. The installer drops `REDE_PYTHON`, `REDE_EMBED_MODEL` and `HF_HUB_CACHE` from hooks
+and install.json; those settings no longer have any effect. It leaves an older Python environment and
+Hugging Face cache in place and names the environment as no longer used.
 Client trust, disabled hooks and sign-in remain under the user's control.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.
