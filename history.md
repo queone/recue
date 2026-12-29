@@ -4,6 +4,13 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.10.1
+
+Decisions:
+
+- Retire the Python setup and its hook settings. Install now refuses a hook that still
+  carries them, instead of replacing it, so the user reconciles it.
+
 ## v0.10.0
 
 Decisions:

@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.10.1 | Retire the Python setup and old hook formats |
 | 0.10.0 | AC10: show a cited finding from another session before the agent acts |
 | 0.9.0 | AC9: store goal vectors as raw bytes so hooks get their reply in time |
 | 0.8.0 | Name the failed hook step and log each watcher reply's timing |

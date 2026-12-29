@@ -23,25 +23,25 @@ func (e *newRuntime) Embed(texts []string) (embed.Info, [][][]float32, error) {
 	return embed.Pinned.Info, v, nil
 }
 
-// An index saved by the Python runtime loads, and its vectors are rebuilt once under the new runtime.
-func TestIndexFromPythonRuntimeIsRebuilt(t *testing.T) {
+// An index saved by an older runtime loads, and its vectors are rebuilt once under the new runtime.
+func TestIndexFromOlderRuntimeIsRebuilt(t *testing.T) {
 	t.Parallel()
-	python := embed.Info{Package: "mlx-embeddings 0.1.0, cls pooling, windows",
+	older := embed.Info{Package: "mlx-embeddings 0.1.0, cls pooling, windows",
 		Model: "mlx-community/bge-small-en-v1.5-bf16", Revision: "abc"}
 	s := LiveStore{Dir: t.TempDir()}
 	old := [][]float32{{1, 0}}
 	err := s.Update(func(d *LiveData) error {
-		d.Info = python
+		d.Info = older
 		d.Compass = []Entry{{Text: "Ask before removing the preview.", Vecs: old}, {Text: "Keep the cache.", Vecs: old}}
 		d.Trail = []Version{{AC: "gavel/ac1.md", Repo: "a", Writer: "a", Text: "the plan", Rebuilt: true,
-			Model: python, Vectors: old}}
+			Model: older, Vectors: old}}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d, err := s.Read()
-	if err != nil || d.Info != python || len(d.Compass) != 2 || len(d.Trail) != 1 {
+	if err != nil || d.Info != older || len(d.Compass) != 2 || len(d.Trail) != 1 {
 		t.Fatalf("old index did not load: %v %+v", err, d.Info)
 	}
 	emb := &newRuntime{seen: map[string]int{}}

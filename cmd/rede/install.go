@@ -245,9 +245,6 @@ func install(in io.Reader, out io.Writer) error {
 	local := inspectRuntime(home)
 	local.report(out)
 	setupErr := local.setup(reader, out)
-	if st, e := os.Lstat(local.venv); e == nil && st.IsDir() {
-		fmt.Fprintln(out, "rede no longer uses the Python environment at", local.venv)
-	}
 	env := os.Environ()
 	claude, err := filepath.Abs(agent.ClaudeHome(env))
 	if err != nil {

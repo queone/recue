@@ -300,6 +300,25 @@ func TestInstallerRespectsConditionalManualHook(t *testing.T) {
 	}
 }
 
+// A hook from the retired Python setup is no longer rede's own, so install refuses it unchanged.
+func TestInstallerRefusesRetiredPythonHook(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	old := "env REDE_ROOT=/r REDE_STATE=/s REDE_PYTHON=/v/bin/python CLAUDE_CONFIG_DIR=/c CODEX_HOME=/x " +
+		"REDE_EMBED_MODEL=old/model HF_HUB_CACHE=/h /old/bin/rede hook claude"
+	original := fmt.Sprintf(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%q}]}]}}`, old)
+	write(t, path, original)
+	e := registerHooks(path, "claude", "/new/bin/rede hook claude")
+	if e == nil || !strings.Contains(e.Error(), "ambiguous rede hook") {
+		t.Fatal("accepted a retired hook:", e)
+	}
+	b, err := os.ReadFile(path)
+	must(t, err)
+	if string(b) != original {
+		t.Fatal("changed a retired hook")
+	}
+}
+
 func TestIndividualGrantsDoNotShareLiveEvidenceAcrossRoots(t *testing.T) {
 	t.Parallel()
 	w := newWatchWorld(t, "api")

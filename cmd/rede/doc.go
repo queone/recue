@@ -35,13 +35,13 @@ func readInstallProfile(home string) (string, map[string]string, error) {
 
 type localRuntime struct {
 	embed.Check
-	data, venv string
-	supported  bool
+	data      string
+	supported bool
 }
 
 func inspectRuntime(home string) localRuntime {
 	data := embed.DataDir(home)
-	return localRuntime{Check: embed.CheckLocal(data), data: data, venv: filepath.Join(data, "venv"),
+	return localRuntime{Check: embed.CheckLocal(data), data: data,
 		supported: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"}
 }
 

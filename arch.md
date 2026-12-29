@@ -296,9 +296,7 @@ keeps only the pinned libraries and their license, under the names the libraries
 other entry. Each part is staged in a hidden folder and published by one rename after every check
 passes; a stage that an interrupted setup left is removed after an hour. Decline or EOF skips setup and
 continues hook registration. An approved setup failure exits nonzero and hook registration reports its
-result separately. The installer drops `REDE_PYTHON`, `REDE_EMBED_MODEL` and `HF_HUB_CACHE` from hooks
-and install.json; those settings no longer have any effect. It leaves an older Python environment and
-Hugging Face cache in place and names the environment as no longer used.
+result separately.
 Client trust, disabled hooks and sign-in remain under the user's control.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.

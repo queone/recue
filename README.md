@@ -35,8 +35,7 @@ Embeddings run on the Mac's GPU with a pinned `llama.cpp` library and a pinned c
 the `bge-small-en-v1.5` model; no Python is needed. On Apple Silicon, the installer shows
 the two downloads, about 54 MB in all, and asks once. Press Enter to skip them. Run
 `rede doc` to check the library, the model and one offline embedding. It exits nonzero
-when a check fails. `REDE_PYTHON` and `REDE_EMBED_MODEL` no longer have any effect, and
-rede leaves an older Python environment and Hugging Face cache in place.
+when a check fails.
 
 For release notes, Claude Code must be installed and signed in, with `claude` on `PATH`. The repositories sit directly under
 `~/code`, or under the folder that `REDE_ROOT` names.

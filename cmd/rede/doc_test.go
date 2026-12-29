@@ -129,68 +129,26 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 		if strings.Count(out, setupPrompt) != 1 || f.requests.Load() != 2 {
 			t.Fatal(f.requests.Load(), out)
 		}
-		lacks(t, out, "no longer uses")
 		hasStrings(t, f.run(t, "doc", "", true), "library", "model", "5 dimensions on Metal MTL0")
-		lacks(t, f.run(t, "doc", "", true), "python", "mlx")
 		out = f.run(t, "install", "\n", true)
 		if strings.Contains(out, setupPrompt) || f.requests.Load() != 2 {
 			t.Fatal(f.requests.Load(), out)
 		}
 	})
-	t.Run("old python hooks are replaced", func(t *testing.T) {
-		f := newDocFixture(t)
-		venv := filepath.Join(f.home, ".local/share/rede/venv")
-		cache := filepath.Join(f.home, ".cache/huggingface/hub")
-		write(t, filepath.Join(venv, "bin/python"), "")
-		write(t, filepath.Join(cache, "marker"), "")
-		old := "env REDE_ROOT=/r REDE_STATE=/s REDE_PYTHON=" + venv + "/bin/python CLAUDE_CONFIG_DIR=/c CODEX_HOME=/x " +
-			"REDE_EMBED_MODEL=old/model HF_HUB_CACHE=" + cache + " /old/bin/rede hook claude"
-		hooks, _ := json.Marshal(map[string]any{"hooks": map[string]any{"Stop": []any{map[string]any{
-			"hooks": []any{map[string]string{"type": "command", "command": old}}}}}})
-		write(t, filepath.Join(f.home, ".claude/settings.json"), string(hooks))
-		write(t, filepath.Join(f.home, ".local/share/rede/install.json"),
-			`{"REDE_PYTHON":"`+venv+`/bin/python","REDE_EMBED_MODEL":"old/model","HF_HUB_CACHE":"`+cache+`"}`)
-		hasStrings(t, f.run(t, "install", "\ny\n", true), "rede no longer uses the Python environment at "+venv)
-		for _, path := range []string{".claude/settings.json", ".codex/hooks.json", ".local/share/rede/install.json"} {
-			b, err := os.ReadFile(filepath.Join(f.home, path))
-			must(t, err)
-			lacks(t, string(b), "REDE_PYTHON", "REDE_EMBED_MODEL", "HF_HUB_CACHE", "/old/bin/rede")
-		}
-		b, err := os.ReadFile(filepath.Join(f.home, ".claude/settings.json"))
-		must(t, err)
-		if strings.Count(string(b), " hook claude") != 5 {
-			t.Fatal(string(b))
-		}
-		for _, path := range []string{filepath.Join(venv, "bin/python"), filepath.Join(cache, "marker")} {
-			if _, err := os.Stat(path); err != nil {
-				t.Fatal("setup touched an old file:", err)
-			}
-		}
-	})
 	t.Run("decline or end of input", func(t *testing.T) {
 		for _, answer := range []string{"\nn\n", "\n\n", ""} {
 			f := newDocFixture(t)
-			venv := filepath.Join(f.home, ".local/share/rede/venv/bin/python")
-			write(t, venv, "")
 			out := f.run(t, "install", answer, true)
 			hasStrings(t, out, setupPrompt, "hooks registered", "Local model unavailable")
 			if f.requests.Load() != 0 {
 				t.Fatal("a declined setup downloaded", f.requests.Load())
-			}
-			if _, err := os.Stat(venv); err != nil {
-				t.Fatal("a declined setup touched the old venv:", err)
 			}
 		}
 	})
 	t.Run("failed setup still registers hooks", func(t *testing.T) {
 		f := newDocFixture(t)
 		f.fail.Store(true)
-		venv := filepath.Join(f.home, ".local/share/rede/venv/bin/python")
-		write(t, venv, "")
 		hasStrings(t, f.run(t, "install", "\ny\n", false), "hooks registered", "Local model unavailable")
-		if _, err := os.Stat(venv); err != nil {
-			t.Fatal("a failed setup touched the old venv:", err)
-		}
 		if _, err := os.Stat(filepath.Join(f.home, ".local/share/rede/llama-b1")); !os.IsNotExist(err) {
 			t.Fatal("a failed setup published a folder:", err)
 		}
@@ -202,7 +160,6 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 		out := f.run(t, "doc", "", false)
 		hasStrings(t, out, "llama-b1 is missing; run rede install", "model-r1 is missing; run rede install",
 			"requires the library and model")
-		lacks(t, out, "python")
 		f.run(t, "install", "\ny\n", true)
 		hasStrings(t, f.run(t, "doc", "", false, "REDE_FAKE_EMBED=nometal"), "did not run on Metal")
 		hasStrings(t, f.run(t, "doc", "", false, "REDE_FAKE_EMBED=zero"), "invalid vector")
