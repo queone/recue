@@ -4,6 +4,13 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.15.1
+
+Decisions:
+
+- Catch-up drops a Codex turn that ends without a folder, such as a shell command, as the follower does.
+  Waiting on it blocked every note.
+
 ## v0.15.0
 
 Decisions:

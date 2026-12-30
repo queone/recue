@@ -409,6 +409,30 @@ func TestCodexGoalWaitsForItsTurnFolder(t *testing.T) {
 	}
 }
 
+// A Codex turn that ends with no folder, such as a shell command, drops its words and leaves no wait.
+func TestCodexTurnWithoutFolderIsDropped(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "log")
+	start := func(id string) string {
+		return fmt.Sprintf(`{"type":"event_msg","payload":{"type":"task_started","turn_id":%q}}`, id) + "\n"
+	}
+	words := func(text string) string {
+		return fmt.Sprintf(`{"type":"response_item","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":%q}}`, text) + "\n"
+	}
+	data := start("shell") + words("ls -la") + `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"shell"}}` + "\n" +
+		start("next") + fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":"next","cwd":%q}}`, filepath.Join(root, "allowed")) + "\n" +
+		words("later words")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cursor := goalCursor{}
+	end, _, goals, err := readGoals(path, "codex", "allowed", "s", 0, "", time.Time{}, 99, root, &cursor, Scope{})
+	if err != nil || end != int64(len(data)) || len(goals) != 1 || !strings.Contains(goals[0].Text, "later words") {
+		t.Fatalf("turn without folder: end %d of %d, %+v, %v", end, len(data), goals, err)
+	}
+}
+
 func TestClaudeSubfolderSource(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())

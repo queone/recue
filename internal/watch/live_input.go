@@ -534,10 +534,10 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 		if client == "codex" {
 			turn, marker := turnMarker(rec, line)
 			finishes := codexTaskEnded(rec, line) || rec.Type == "session_meta"
+			// A turn that ends, or gives way to another, before it names a folder counts for no repository:
+			// its words are dropped, as the follower drops them. A shell command turn ends this way.
 			if pending != nil && (finishes || marker && pending.turn != turn) {
-				if len(out) != pending.count {
-					return wait()
-				}
+				out = out[:pending.count]
 				pending = nil
 			}
 			if finishes {

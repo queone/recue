@@ -12,7 +12,7 @@ import (
 	"github.com/queone/recue/internal/embed"
 )
 
-const programVersion = "0.15.0"
+const programVersion = "0.15.1"
 
 const (
 	programName = "recue"
