@@ -10,16 +10,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/queone/rede/internal/agent"
-	"github.com/queone/rede/internal/embed"
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/agent"
+	"github.com/queone/recue/internal/embed"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
-// defaultMaxCalls bounds the judge calls of one rede backtest --judge.
+// defaultMaxCalls bounds the judge calls of one recue backtest --judge.
 const defaultMaxCalls = 5
 
-// setup is what rede backtest reads with.
+// setup is what recue backtest reads with.
 type setup struct {
 	root, state           string
 	claudeHome, codexHome string
@@ -160,7 +160,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 		}
 	}
 	if len(texts) >= watch.MaxChunks() {
-		fmt.Fprintf(stdout, "the run found %d chunks, at or above the limit of %d, REDE_BACKTEST_MAX_CHUNKS, "+
+		fmt.Fprintf(stdout, "the run found %d chunks, at or above the limit of %d, RECUE_BACKTEST_MAX_CHUNKS, "+
 			"so it embedded none\n", len(texts), watch.MaxChunks())
 		fmt.Fprintf(stdout, "chunks found %d, embedded 0, in %s\n", len(texts), elapsed(start))
 		fmt.Fprintln(stdout, "verdict: inconclusive, since the run passed its chunk limit")
@@ -437,9 +437,9 @@ const (
 	callTimeout = 10 * time.Minute
 )
 
-// callLimit returns a call's time limit: callTimeout, or a shorter $REDE_TEST_CALL_TIMEOUT. Nothing lengthens it.
+// callLimit returns a call's time limit: callTimeout, or a shorter $RECUE_TEST_CALL_TIMEOUT. Nothing lengthens it.
 func callLimit() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv("REDE_TEST_CALL_TIMEOUT")); err == nil && d > 0 && d < callTimeout {
+	if d, err := time.ParseDuration(os.Getenv("RECUE_TEST_CALL_TIMEOUT")); err == nil && d > 0 && d < callTimeout {
 		return d
 	}
 	return callTimeout
@@ -465,7 +465,7 @@ func judgeWith(s notes.Store, root string, v watch.Version, sent []watch.Scored,
 	key, name := notes.RootKey(root), kind+" "+v.AC+" "+v.Time.UTC().Format(time.RFC3339)
 	n, err := s.CallsOn(time.Now())
 	if err != nil {
-		return nil, "", false, fmt.Errorf("%v; rede cannot count today's calls, so it makes none", err)
+		return nil, "", false, fmt.Errorf("%v; recue cannot count today's calls, so it makes none", err)
 	}
 	if n >= dailyCalls {
 		cause := fmt.Sprintf("the daily cap of %d calls is reached (%d today)", dailyCalls, n)

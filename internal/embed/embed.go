@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// WorkerCommand is the hidden rede command that runs the embedding child.
+// WorkerCommand is the hidden recue command that runs the embedding child.
 const WorkerCommand = "embed-worker"
 
 // Info names the runtime, model and model revision that made a set of vectors. Vectors from different
@@ -31,7 +31,7 @@ type Embedder interface {
 	Embed(texts []string) (Info, [][][]float32, error)
 }
 
-// Proc runs the embedding child, a rede process, or $REDE_TEST_EMBED for tests. A Timeout above zero
+// Proc runs the embedding child, a recue process, or $RECUE_TEST_EMBED for tests. A Timeout above zero
 // kills a child that runs longer.
 type Proc struct{ Timeout time.Duration }
 
@@ -65,7 +65,7 @@ func (p Proc) embed(texts []string) (Info, string, [][][]float32, error) {
 		defer cancel()
 	}
 	var cmd *exec.Cmd
-	if test := os.Getenv("REDE_TEST_EMBED"); test != "" {
+	if test := os.Getenv("RECUE_TEST_EMBED"); test != "" {
 		pins, err := ActivePins()
 		if err != nil {
 			return Info{}, "", nil, err

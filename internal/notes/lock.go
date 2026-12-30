@@ -14,7 +14,7 @@ import (
 )
 
 // EventLock is the judge lock: it keeps a second judge call out while one runs. The call inherits it, so a
-// call that outlives a killed rede still holds it. Its file keeps the name event.lock.
+// call that outlives a killed recue still holds it. Its file keeps the name event.lock.
 type EventLock struct{ f *os.File }
 
 // lockRecord names the call that holds the lock and when its time is up.
@@ -25,7 +25,7 @@ type lockRecord struct {
 }
 
 // ErrBusy means another judge call holds the lock.
-var ErrBusy = errors.New("another rede judge call is running")
+var ErrBusy = errors.New("another recue judge call is running")
 
 // LockEvent takes the judge lock. When a call holds it past its deadline, and the call's group leader is
 // still the recorded program, it kills that group first.

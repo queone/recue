@@ -1,4 +1,4 @@
-// Command rede watches the Claude and Codex interactive sessions and, read-only, points a session to an
+// Command recue watches the Claude and Codex interactive sessions and, read-only, points a session to an
 // earlier goal that bears on its choice.
 package main
 
@@ -9,22 +9,22 @@ import (
 	"os"
 	"strings"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
-const programVersion = "0.14.0"
+const programVersion = "0.15.0"
 
 const (
-	programName = "rede"
+	programName = "recue"
 	description = "Point interactive agent sessions to earlier goals that bear on their choices, read-only"
-	programURL  = "github.com/queone/rede"
+	programURL  = "github.com/queone/recue"
 )
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// usageError is an error in how rede was called.
+// usageError is an error in how recue was called.
 type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
@@ -62,18 +62,18 @@ func parse(cmd string, args []string) (map[string]bool, map[string][]string, []s
 		flag, inline, hasInline := strings.Cut(a, "=")
 		name, ok := spec[flag]
 		if !ok {
-			return nil, nil, nil, usageError{fmt.Sprintf("rede %s does not take %s; see: rede help", cmd, flag)}
+			return nil, nil, nil, usageError{fmt.Sprintf("recue %s does not take %s; see: recue help", cmd, flag)}
 		}
 		if !valueFlags[name] {
 			if hasInline {
-				return nil, nil, nil, usageError{fmt.Sprintf("rede %s %s takes no value; see: rede help", cmd, flag)}
+				return nil, nil, nil, usageError{fmt.Sprintf("recue %s %s takes no value; see: recue help", cmd, flag)}
 			}
 			set[name] = true
 			continue
 		}
 		if !hasInline {
 			if i+1 >= len(args) {
-				return nil, nil, nil, usageError{fmt.Sprintf("rede %s %s needs a value; see: rede help", cmd, flag)}
+				return nil, nil, nil, usageError{fmt.Sprintf("recue %s %s needs a value; see: recue help", cmd, flag)}
 			}
 			i++
 			inline = args[i]
@@ -98,7 +98,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if _, ok := commandFlags[cmd]; !ok {
-		fmt.Fprintf(stderr, "rede: unknown command %q; see: rede help\n", cmd)
+		fmt.Fprintf(stderr, "recue: unknown command %q; see: recue help\n", cmd)
 		return 2
 	}
 	for _, a := range args[1:] {
@@ -112,7 +112,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = dispatch(cmd, set, vals, pos, stdout, stderr)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "rede: %v\n", err)
+		fmt.Fprintf(stderr, "recue: %v\n", err)
 		if _, ok := errors.AsType[usageError](err); ok {
 			return 2
 		}
@@ -124,7 +124,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 // want returns a usage error unless pos has n arguments.
 func want(cmd string, pos []string, n int, form string) error {
 	if len(pos) != n {
-		return usageError{fmt.Sprintf("usage: rede %s %s; see: rede help", cmd, form)}
+		return usageError{fmt.Sprintf("usage: recue %s %s; see: recue help", cmd, form)}
 	}
 	return nil
 }
@@ -153,8 +153,8 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 			return want(cmd, pos, 3, "W-ID useful|wrong|late REASON")
 		}
 		if !strings.HasPrefix(pos[0], "W-") {
-			return usageError{fmt.Sprintf("rede close takes a watcher finding's ID, which begins with W-, "+
-				"not %q; see: rede help", pos[0])}
+			return usageError{fmt.Sprintf("recue close takes a watcher finding's ID, which begins with W-, "+
+				"not %q; see: recue help", pos[0])}
 		}
 		return liveCommand(cmd, pos, stdout)
 	case "log":

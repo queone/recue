@@ -162,7 +162,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","t
 	if string(in) != "FACTS" {
 		t.Errorf("input %q", in)
 	}
-	// The call ran in a folder of its own that held nothing, and rede removed it after.
+	// The call ran in a folder of its own that held nothing, and recue removed it after.
 	lines := strings.Split(strings.TrimSpace(string(dir)), "\n")
 	if len(lines) != 1 || !strings.HasPrefix(filepath.Base(lines[0]), "call-") {
 		t.Errorf("call folder %q", dir)

@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 const LiveLimit int64 = 256 << 20
@@ -195,7 +195,7 @@ func (s LiveStore) load() (LiveData, string, error) {
 
 // segmentMagic opens a segment that keeps goal vectors as raw bytes after its JSON.
 // A segment without it is gzip JSON with the vectors inline.
-const segmentMagic = "rede-seg1"
+const segmentMagic = "recue-seg1"
 
 // segmentJSON is the JSON part of a segment. Windows gives each compass entry's vector
 // count, in compass order, and Length the size of each vector.

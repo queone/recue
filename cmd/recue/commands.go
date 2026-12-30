@@ -8,17 +8,17 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/state"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/state"
 )
 
-// rootDir returns the real path of the root: $REDE_ROOT, else ~/code.
+// rootDir returns the real path of the root: $RECUE_ROOT, else ~/code.
 func rootDir() (string, error) {
-	root := os.Getenv("REDE_ROOT")
+	root := os.Getenv("RECUE_ROOT")
 	if root == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("cannot find the home folder: %w; set REDE_ROOT and rerun", err)
+			return "", fmt.Errorf("cannot find the home folder: %w; set RECUE_ROOT and rerun", err)
 		}
 		root = filepath.Join(home, "code")
 	}
@@ -27,7 +27,7 @@ func rootDir() (string, error) {
 		real, err = filepath.EvalSymlinks(real)
 	}
 	if err != nil {
-		return "", fmt.Errorf("the root %s cannot be read (%v); set REDE_ROOT to the folder that holds your "+
+		return "", fmt.Errorf("the root %s cannot be read (%v); set RECUE_ROOT to the folder that holds your "+
 			"repositories, then rerun", root, err)
 	}
 	return real, nil

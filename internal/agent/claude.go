@@ -39,7 +39,7 @@ type ClaudeCall struct {
 	Timeout      time.Duration
 	Env          []string // the caller's variables; the session variables are dropped
 	Input        []byte
-	Lock         *os.File // held by the call too, so a call that outlives rede keeps others out
+	Lock         *os.File // held by the call too, so a call that outlives recue keeps others out
 	Dir          string   // the folder that holds the call's own new empty folder, removed after
 	// Started is called with claude's process group and path once the group exists and before claude runs.
 	// An error stops it before it runs.
@@ -55,7 +55,7 @@ type Answer struct {
 	Model     string
 }
 
-// claudeResult is the part of claude's JSON result that rede reads.
+// claudeResult is the part of claude's JSON result that recue reads.
 type claudeResult struct {
 	Subtype          string                     `json:"subtype"`
 	IsError          bool                       `json:"is_error"`

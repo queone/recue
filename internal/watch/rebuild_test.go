@@ -3,7 +3,7 @@ package watch
 import (
 	"testing"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 type newRuntime struct {

@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 const probeAC = "gavel/ac1-probe.md"

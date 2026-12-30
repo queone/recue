@@ -9,15 +9,15 @@ import (
 
 // helpBody is the help after its three title lines. Section headings are the lines that start with no space.
 const helpBody = `Usage
-  rede COMMAND [OPTIONS] [ARGUMENTS]
+  recue COMMAND [OPTIONS] [ARGUMENTS]
 
 Commands
   install
     Register watcher hooks and select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
-    Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
-    For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
-    Remove only rede hook commands from the user settings named during setup.
+    Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
+    For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
+    Remove only recue hook commands from the user settings named during setup.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
@@ -70,17 +70,17 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  REDE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
-  REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
-                             ~/.local/state/rede).
-  REDE_MATCH_MIN             The score threshold (default 0.80).
-  REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
+  RECUE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
+  RECUE_STATE                 The state folder (default $XDG_STATE_HOME/recue, else
+                             ~/.local/state/recue).
+  RECUE_MATCH_MIN             The score threshold (default 0.80).
+  RECUE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 
 Examples
-  rede close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
-  rede log
-  rede backtest
-  rede backtest --cases held-out.json --judge --max-calls 10
+  recue close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
+  recue log
+  recue backtest
+  recue backtest --cases held-out.json --judge --max-calls 10
 `
 
 const (

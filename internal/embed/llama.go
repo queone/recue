@@ -77,7 +77,7 @@ const (
 	logLevelError = 4
 )
 
-// api holds the llama.cpp functions rede calls.
+// api holds the llama.cpp functions recue calls.
 type api struct {
 	backendInit         func()
 	logSet              func(cb, user uintptr)

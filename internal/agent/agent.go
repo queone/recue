@@ -1,4 +1,4 @@
-// Package agent runs one read-only agent call for rede's analysis, and keeps what rede knows about agent
+// Package agent runs one read-only agent call for recue's analysis, and keeps what recue knows about agent
 // homes and session variables.
 //
 // A call gets only its input and no tools, so it reads nothing else and acts on nothing.
@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// sessionVars are the variables that carry a calling agent session's identity or messaging. rede starts no
+// sessionVars are the variables that carry a calling agent session's identity or messaging. recue starts no
 // agent with them, so a call never runs as the caller's child session.
 var sessionVars = map[string]bool{
 	// Claude Code session.
@@ -39,8 +39,8 @@ var sessionVars = map[string]bool{
 	"CODEX_TOOL_CALL_ID":                      true,
 	"CODEX_VERSION":                           true,
 	"CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS": true,
-	// The session variable of an older rede, which read release notes.
-	"REDE_SESSION": true,
+	// A session variable no release sets any more, kept out of the judge's environment.
+	"RECUE_SESSION": true,
 }
 
 // SessionVars returns the names of the variables CleanEnv drops, sorted.

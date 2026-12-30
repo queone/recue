@@ -12,7 +12,7 @@ import (
 )
 
 // The kinds of log entries the judge writes. An older log may hold other kinds, such as event, left out and
-// close lines from the retired release notes; rede reads past them.
+// close lines from the retired release notes; recue reads past them.
 const (
 	KindCallStart = "call start"
 	KindCallEnd   = "call end"
@@ -79,7 +79,7 @@ func (s Store) Append(e Entry) error {
 
 // Entries returns the log's entries, or none when there is no log yet. A log that cannot be read is an error.
 // A line that does not parse is one a crash cut short, since Append starts each entry on a line of its own;
-// it is skipped. A cut call start hides no call: rede starts a call only after that line is written.
+// it is skipped. A cut call start hides no call: recue starts a call only after that line is written.
 func (s Store) Entries() ([]Entry, error) {
 	f, err := os.Open(s.logPath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -119,7 +119,7 @@ func (s Store) CallsOn(now time.Time) (int, error) {
 	return n, nil
 }
 
-// Summary is what rede log prints.
+// Summary is what recue log prints.
 type Summary struct {
 	Calls, UnknownCost, Refused int
 	Spend                       float64

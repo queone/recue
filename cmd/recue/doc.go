@@ -14,7 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 func readInstallProfile(home string) (string, map[string]string, error) {
@@ -58,11 +58,11 @@ func (r localRuntime) report(out io.Writer) {
 	part := func(name, path, broken string, isMissing bool, okDetail string) {
 		switch {
 		case isMissing:
-			row(name, "FAIL", path+" is missing; run rede install")
+			row(name, "FAIL", path+" is missing; run recue install")
 		case broken != "" && path == "":
 			row(name, "FAIL", broken)
 		case broken != "":
-			row(name, "FAIL", broken+"; remove "+path+" and run rede install")
+			row(name, "FAIL", broken+"; remove "+path+" and run recue install")
 		default:
 			row(name, "ok", okDetail)
 		}
@@ -77,7 +77,7 @@ func (r localRuntime) report(out io.Writer) {
 	case r.Dimensions > 0:
 		row("offline embedding", "ok", fmt.Sprintf("%d dimensions on Metal %s", r.Dimensions, r.Device))
 	case r.ProbeError != "":
-		row("offline embedding", "FAIL", r.ProbeError+"; check the Metal GPU, then rerun rede doc")
+		row("offline embedding", "FAIL", r.ProbeError+"; check the Metal GPU, then rerun recue doc")
 	default:
 		row("offline embedding", "skip", "requires the library and model")
 	}
@@ -93,7 +93,7 @@ func doctor(out io.Writer) error {
 	r := inspectRuntime(home)
 	r.report(out)
 	if profileErr != nil {
-		fmt.Fprintln(out, "install profile  FAIL ", profileErr, "; repair the profile and rerun rede doc")
+		fmt.Fprintln(out, "install profile  FAIL ", profileErr, "; repair the profile and rerun recue doc")
 		return profileErr
 	}
 	if !r.supported || r.Dimensions == 0 {
@@ -130,7 +130,7 @@ func (r *localRuntime) setup(reader *bufio.Reader, out io.Writer) error {
 	r.Check = embed.CheckLocal(r.data)
 	if r.Dimensions == 0 {
 		r.report(out)
-		return errors.New("offline check failed after setup; run rede doc for details")
+		return errors.New("offline check failed after setup; run recue doc for details")
 	}
 	return nil
 }

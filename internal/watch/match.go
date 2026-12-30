@@ -6,18 +6,18 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
-// DefaultMatchMin is the score threshold when $REDE_MATCH_MIN is unset.
+// DefaultMatchMin is the score threshold when $RECUE_MATCH_MIN is unset.
 const DefaultMatchMin = 0.80
 
 // TopN is the most entries a version sends to the judge.
 const TopN = 5
 
-// MatchMin returns the score threshold: $REDE_MATCH_MIN, else DefaultMatchMin.
+// MatchMin returns the score threshold: $RECUE_MATCH_MIN, else DefaultMatchMin.
 func MatchMin() float32 {
-	if f, err := strconv.ParseFloat(os.Getenv("REDE_MATCH_MIN"), 32); err == nil && f > 0 {
+	if f, err := strconv.ParseFloat(os.Getenv("RECUE_MATCH_MIN"), 32); err == nil && f > 0 {
 		return float32(f)
 	}
 	return DefaultMatchMin
@@ -36,7 +36,7 @@ type Version struct {
 	Writer       string    // the source of the session that wrote it
 	Time         time.Time // the time of the write that made it
 	Text         string
-	Rebuilt      bool // false when rede could not rebuild the text
+	Rebuilt      bool // false when recue could not rebuild the text
 	Native       bool `json:",omitempty"` // Codex hook evidence independent of a transcript
 }
 

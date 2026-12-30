@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/watch"
 )
 
 // rescanEvery is how often the follower reads every transcript, for what file events miss.
@@ -43,7 +43,7 @@ func stampOf(st os.FileInfo) fileStamp {
 	return s
 }
 
-// newFollowing loads the saved points. REDE_RESCAN sets the rescan interval and REDE_FILE_EVENTS=off turns
+// newFollowing loads the saved points. RECUE_RESCAN sets the rescan interval and RECUE_FILE_EVENTS=off turns
 // file events off; tests use both.
 func (r *runner) newFollowing() (*following, error) {
 	d, err := r.disk.Read()
@@ -52,10 +52,10 @@ func (r *runner) newFollowing() (*following, error) {
 	}
 	f := &following{points: map[string]watch.FollowPoint{}, seen: map[string]fileStamp{}, running: map[string]watch.Running{}, rescan: rescanEvery}
 	maps.Copy(f.points, d.Follow)
-	if v, err := time.ParseDuration(os.Getenv("REDE_RESCAN")); err == nil && v > 0 {
+	if v, err := time.ParseDuration(os.Getenv("RECUE_RESCAN")); err == nil && v > 0 {
 		f.rescan = v
 	}
-	if os.Getenv("REDE_FILE_EVENTS") != "off" {
+	if os.Getenv("RECUE_FILE_EVENTS") != "off" {
 		f.notify, _ = watch.NewNotifier()
 	}
 	return f, nil

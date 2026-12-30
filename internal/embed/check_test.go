@@ -25,23 +25,23 @@ func installed(t *testing.T) (*fixture, string) {
 	UseTestPins(p)
 	t.Cleanup(func() { UseTestPins("") })
 	// A probe that runs when it should not fails the test instead of starting this binary.
-	t.Setenv("REDE_TEST_EMBED", script(t, "exit 9\n"))
+	t.Setenv("RECUE_TEST_EMBED", script(t, "exit 9\n"))
 	return f, data
 }
 
-//gavel:serial sets the test pins and REDE_TEST_EMBED
+//gavel:serial sets the test pins and RECUE_TEST_EMBED
 func TestCheckLocal(t *testing.T) {
 	const metal = `read -r line; echo '{"model":"test/model","device":"MTL0"}'; `
 	t.Run("ready", func(t *testing.T) {
 		_, data := installed(t)
-		t.Setenv("REDE_TEST_EMBED", script(t, metal+"echo '[[0,3,4]]'\n"))
+		t.Setenv("RECUE_TEST_EMBED", script(t, metal+"echo '[[0,3,4]]'\n"))
 		if c := CheckLocal(data); c.Dimensions != 3 || c.Device != "MTL0" || c.ProbeError != "" {
 			t.Fatalf("%+v", c)
 		}
 	})
 	t.Run("probe gets the fixed string", func(t *testing.T) {
 		_, data := installed(t)
-		t.Setenv("REDE_TEST_EMBED", script(t, `read -r line; test "$line" = '{"text":"rede offline check"}' || exit 3; `+
+		t.Setenv("RECUE_TEST_EMBED", script(t, `read -r line; test "$line" = '{"text":"recue offline check"}' || exit 3; `+
 			`echo '{"model":"test/model","device":"MTL0"}'; echo '[[1]]'`+"\n"))
 		if c := CheckLocal(data); c.Dimensions != 1 {
 			t.Fatalf("%+v", c)
@@ -54,7 +54,7 @@ func TestCheckLocal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, data := installed(t)
-			t.Setenv("REDE_TEST_EMBED", script(t, body))
+			t.Setenv("RECUE_TEST_EMBED", script(t, body))
 			if c := CheckLocal(data); c.Dimensions != 0 || c.ProbeError == "" {
 				t.Fatalf("%+v", c)
 			}
@@ -71,7 +71,7 @@ func TestCheckLocal(t *testing.T) {
 	})
 	t.Run("corrupt", func(t *testing.T) {
 		f, data := installed(t)
-		t.Setenv("REDE_TEST_EMBED", script(t, metal+"echo '[[1]]'\n"))
+		t.Setenv("RECUE_TEST_EMBED", script(t, metal+"echo '[[1]]'\n"))
 		corrupt := func(path string) {
 			b, _ := os.ReadFile(path)
 			b[0] ^= 1

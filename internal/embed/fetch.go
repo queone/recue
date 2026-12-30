@@ -17,10 +17,10 @@ import (
 )
 
 // stagePrefix marks a folder that setup writes before it publishes; nothing loads from one.
-const stagePrefix = ".rede-stage-"
+const stagePrefix = ".recue-stage-"
 
 // stageMarker is the file that marks a folder as a stage this code made; cleanup removes no other folder.
-const stageMarker = "rede-stage"
+const stageMarker = "recue-stage"
 
 // Fetch downloads the library, the model or both into hidden stages and checks every file. Only after
 // every requested part passes does it publish each by one rename, so a failed setup publishes nothing.
@@ -73,7 +73,7 @@ func (p Pins) Fetch(ctx context.Context, data string, library, model bool) error
 			for _, dest := range published {
 				os.RemoveAll(dest)
 			}
-			return fmt.Errorf("publish %s: %w; check that folder and rerun rede install", pt.dest, err)
+			return fmt.Errorf("publish %s: %w; check that folder and rerun recue install", pt.dest, err)
 		}
 		published = append(published, pt.dest)
 	}

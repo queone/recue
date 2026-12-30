@@ -17,10 +17,10 @@ import (
 // registrations. It does not interpret operators, expansions or shell wrappers.
 var literalWord = regexp.MustCompile(`^(?:[a-zA-Z0-9/._+=:@,-]+|'[^']*'|\\'|"[^"$\\\x60]*")+`)
 
-// Leave an unrecognized command mentioning rede for the adopter to reconcile.
+// Leave an unrecognized command mentioning recue for the adopter to reconcile.
 // Its shell wrapper, matcher and conditions may all be meaningful. Looking for
 // the name independently of its arguments also catches nested shell commands.
-var redeName = regexp.MustCompile(`(^|[^[:alnum:]_])rede($|[^[:alnum:]_])`)
+var recueName = regexp.MustCompile(`(^|[^[:alnum:]_])recue($|[^[:alnum:]_])`)
 var shellQuotes = strings.NewReplacer("'", "", "\"", "", "\\", "")
 
 func ownedHook(command, client string) bool {
@@ -55,17 +55,17 @@ func ownedHook(command, client string) bool {
 	}
 	if len(args) > 0 && args[0] == "env" {
 		args = args[1:]
-		if len(args) > 0 && strings.HasPrefix(args[0], "REDE_ROOT=") {
+		if len(args) > 0 && strings.HasPrefix(args[0], "RECUE_ROOT=") {
 			args = args[1:]
 		}
-		for _, name := range []string{"REDE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		for _, name := range []string{"RECUE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 			if len(args) == 0 || !strings.HasPrefix(args[0], name+"=") {
 				return false
 			}
 			args = args[1:]
 		}
 	}
-	return len(args) == 3 && (args[0] == "rede" || filepath.IsAbs(args[0]) && filepath.Base(args[0]) == "rede") && args[1] == "hook" && args[2] == client
+	return len(args) == 3 && (args[0] == "recue" || filepath.IsAbs(args[0]) && filepath.Base(args[0]) == "recue") && args[1] == "hook" && args[2] == client
 }
 
 func registerHooks(path, client, command string) error {
@@ -139,8 +139,8 @@ func registerHooks(path, client, command string) error {
 				item, _ := x.(map[string]any)
 				cmd, _ := item["command"].(string)
 				owned := item["type"] == "command" && ownedHook(cmd, client)
-				if !owned && item["type"] == "command" && redeName.MatchString(shellQuotes.Replace(cmd)) {
-					return fmt.Errorf("ambiguous rede hook under %s; reconcile it before retrying", event)
+				if !owned && item["type"] == "command" && recueName.MatchString(shellQuotes.Replace(cmd)) {
+					return fmt.Errorf("ambiguous recue hook under %s; reconcile it before retrying", event)
 				}
 				if !owned {
 					rest = append(rest, x)
@@ -148,7 +148,7 @@ func registerHooks(path, client, command string) error {
 				}
 				// Do not replace a conditional or otherwise customized hook with an unconditional one.
 				if len(item) != 2 || len(group) > 2 || (len(group) == 2 && group["matcher"] == nil) || (group["matcher"] != nil && group["matcher"] != matcher) {
-					return fmt.Errorf("custom rede hook under %s; reconcile it before retrying", event)
+					return fmt.Errorf("custom recue hook under %s; reconcile it before retrying", event)
 				}
 				removed = true
 			}

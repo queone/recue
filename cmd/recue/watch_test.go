@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 // scoreTag sets a fake vector: a text holding @sNN scores 0.NN against an AC text, which holds @ac.
@@ -41,11 +41,11 @@ func fakeVector(text string) []float64 {
 }
 
 // fakeEmbed is the embedder for tests. It prints an info line, then one list of window vectors per text, and
-// records each run in $REDE_FAKE_LOG. A text holding @split has two windows: one unrelated to every other
+// records each run in $RECUE_FAKE_LOG. A text holding @split has two windows: one unrelated to every other
 // text, then the vector of its tags; an AC's first window differs from a goal's.
 func fakeEmbed() int {
 	device := `,"device":"MTL0"`
-	if os.Getenv("REDE_FAKE_EMBED") == "nometal" {
+	if os.Getenv("RECUE_FAKE_EMBED") == "nometal" {
 		device = ""
 	}
 	fmt.Printf(`{"package":"fake 1","model":%q,"revision":"r1"%s}`+"\n", os.Args[1], device)
@@ -53,7 +53,7 @@ func fakeEmbed() int {
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	n := 0
 	defer func() {
-		if log := os.Getenv("REDE_FAKE_LOG"); log != "" {
+		if log := os.Getenv("RECUE_FAKE_LOG"); log != "" {
 			os.WriteFile(filepath.Join(log, fmt.Sprintf("embed-%d", time.Now().UnixNano())), []byte(strconv.Itoa(n)),
 				0o600)
 		}
@@ -62,13 +62,13 @@ func fakeEmbed() int {
 		n++
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
-		if os.Getenv("REDE_FAKE_REVOKE_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
-			if err := os.WriteFile(filepath.Join(os.Getenv("REDE_STATE"), watch.ScopeFile), []byte(`{"sources":[]}`), 0600); err != nil {
+		if os.Getenv("RECUE_FAKE_REVOKE_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
+			if err := os.WriteFile(filepath.Join(os.Getenv("RECUE_STATE"), watch.ScopeFile), []byte(`{"sources":[]}`), 0600); err != nil {
 				return 1
 			}
 		}
 		ws := [][]float64{fakeVector(in.Text)}
-		if os.Getenv("REDE_FAKE_EMBED") == "zero" {
+		if os.Getenv("RECUE_FAKE_EMBED") == "zero" {
 			ws = [][]float64{{0, 0}}
 		}
 		if strings.Contains(in.Text, "@split") {
@@ -101,7 +101,7 @@ func newWatchWorld(t *testing.T, sources ...string) *watchWorld {
 	must(t, err)
 	must(t, os.Symlink(exe, filepath.Join(bin, "embed")))
 	w.extra = []string{"CLAUDE_CONFIG_DIR=" + w.claude, "CODEX_HOME=" + w.codex,
-		"REDE_TEST_EMBED=" + filepath.Join(bin, "embed")}
+		"RECUE_TEST_EMBED=" + filepath.Join(bin, "embed")}
 	if sources != nil {
 		w.scope(sources...)
 	}
@@ -120,14 +120,14 @@ func (w *watchWorld) at(m int) string {
 }
 
 func (w *watchWorld) run(extra []string, args ...string) (string, string, int) {
-	return w.redeIn(w.root, append(append([]string{}, w.extra...), extra...), args...)
+	return w.recueIn(w.root, append(append([]string{}, w.extra...), extra...), args...)
 }
 
 func (w *watchWorld) okW(extra []string, args ...string) string {
 	w.t.Helper()
 	out, errs, code := w.run(extra, args...)
 	if code != 0 {
-		w.t.Fatalf("rede %v: exit %d\nstdout: %s\nstderr: %s", args, code, out, errs)
+		w.t.Fatalf("recue %v: exit %d\nstdout: %s\nstderr: %s", args, code, out, errs)
 	}
 	return out
 }
@@ -201,7 +201,7 @@ func (w *watchWorld) codexSession(sid, cwd string, msgs ...[2]string) {
 }
 
 // codexClient writes a Codex rollout whose metadata names originator, from the terminal. It also holds a record
-// of a type rede does not read, with content that is not a list of blocks.
+// of a type recue does not read, with content that is not a list of blocks.
 func (w *watchWorld) codexClient(sid, cwd, originator string, msgs ...[2]string) {
 	var b strings.Builder
 	meta, _ := json.Marshal(rec{"type": "session_meta", "timestamp": w.at(0), "payload": rec{"id": sid,
@@ -298,7 +298,7 @@ func TestBacktestReadsOnlyTheScope(t *testing.T) {
 		t.Errorf("no scope: exit %d, %s", code, errs)
 	}
 	// With neither the scope nor an embedder set, the scope is named.
-	_, errs, code = w.redeIn(w.root, []string{"CLAUDE_CONFIG_DIR=" + w.claude}, "backtest")
+	_, errs, code = w.recueIn(w.root, []string{"CLAUDE_CONFIG_DIR=" + w.claude}, "backtest")
 	if code != 1 || !strings.Contains(errs, watch.ScopeFile) {
 		t.Errorf("no scope and no embedder: exit %d, %s", code, errs)
 	}
@@ -322,7 +322,7 @@ func TestASourceRemovedDuringTheRunIsNotSent(t *testing.T) {
 	w := newWatchWorld(t, ".", "alpha")
 	twoACs(w)
 	scope := filepath.Join(w.state, watch.ScopeFile)
-	out := w.okW([]string{"REDE_FAKE_WRITE=" + scope + `={"sources":["alpha"]}`}, "backtest", "--judge")
+	out := w.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":["alpha"]}`}, "backtest", "--judge")
 	if len(w.calls()) != 1 || !strings.Contains(out, "not judged: no candidate's source is still listed") {
 		t.Errorf("%d calls:\n%s", len(w.calls()), out)
 	}
@@ -331,7 +331,7 @@ func TestASourceRemovedDuringTheRunIsNotSent(t *testing.T) {
 	twoACs(w2)
 	w2.claudeSession("b1", "beta", "cli", user(w2.at(2), "@s84 BETA-GOAL"))
 	scope = filepath.Join(w2.state, watch.ScopeFile)
-	w2.okW([]string{"REDE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
+	w2.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
 	calls := w2.calls()
 	if len(calls) != 2 || !strings.Contains(calls[0].Input, "BETA-GOAL") || strings.Contains(calls[1].Input,
 		"BETA-GOAL") || !strings.Contains(calls[1].Input, "ROOT-GOAL") {
@@ -718,7 +718,7 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 			appendTo(w.t, w.claudePath("r1", "."), `{"timestamp":"`+w.at(2)+`"}`+"\n")
 			return nil
 		}},
-		{"a text block without its text", "line 3 has no message content rede can read", func(w *watchWorld) []string {
+		{"a text block without its text", "line 3 has no message content recue can read", func(w *watchWorld) []string {
 			appendTo(w.t, w.claudePath("r1", "."), `{"type":"user","timestamp":"`+w.at(2)+`","sessionId":"r1",`+
 				`"cwd":"`+w.root+`","entrypoint":"cli","message":{"role":"user","content":[{"type":"text"}]}}`+"\n")
 			return nil
@@ -827,7 +827,7 @@ func TestInputsThatAreNoProblem(t *testing.T) {
 	if out := w2.okW(nil, "backtest"); strings.Contains(out, "incomplete") {
 		t.Errorf("no Claude folder:\n%s", out)
 	}
-	ans := `REDE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"plan","goal_quote":"LINKED-GOAL","gap":"",` +
+	ans := `RECUE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"plan","goal_quote":"LINKED-GOAL","gap":"",` +
 		`"question":"q"}}`
 	if out := w.okW([]string{ans}, "backtest", "--transcripts", archive, "--judge"); !strings.Contains(out,
 		"finding dropped: the finding states no gap") {
@@ -844,7 +844,7 @@ func TestAWritersSourceRemovedDuringTheRunIsNotSent(t *testing.T) {
 	w.claudeSession("b1", "beta", "cli", toolUse(w.at(20), "x", "Write", rec{"file_path": acPathIn(w, 21),
 		"content": "@ac second plan"}), toolResult(w.at(20), "x", false), user(w.at(21), "next"))
 	scope := filepath.Join(w.state, watch.ScopeFile)
-	out := w.okW([]string{"REDE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
+	out := w.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
 	if len(w.calls()) != 1 || !strings.Contains(out, "not judged: the AC's source, or its writer's, is no longer listed") {
 		t.Errorf("%d calls:\n%s", len(w.calls()), out)
 	}
@@ -899,13 +899,13 @@ func TestTheChunkLimitHoldsBeforeEmbedding(t *testing.T) {
 	p := w.cases(`{"pass":{"retrieved":0,"conflicts":0,"agreements":0},"cases":[` +
 		`{"ac":"alpha/gavel/ac20-test.md","label":"conflict","goal":"ROOT-GOAL"}]}`)
 	// Under --cases, one AC chunk fewer counts.
-	out = w.okW([]string{fmt.Sprintf("REDE_BACKTEST_MAX_CHUNKS=%d", n-1)}, "backtest", "--cases", p)
+	out = w.okW([]string{fmt.Sprintf("RECUE_BACKTEST_MAX_CHUNKS=%d", n-1)}, "backtest", "--cases", p)
 	if !strings.Contains(out, fmt.Sprintf("the run found %d chunks, at or above the limit of %d", n-1, n-1)) ||
 		!strings.Contains(out, "embedded 0") || !strings.Contains(out, "verdict: inconclusive") || w.embedRuns() != 2 {
 		t.Errorf("at the limit:\n%s", out)
 	}
 	runs, before := w.embedRuns(), w.embedded()
-	out = w.okW([]string{fmt.Sprintf("REDE_BACKTEST_MAX_CHUNKS=%d", n)}, "backtest", "--cases", p)
+	out = w.okW([]string{fmt.Sprintf("RECUE_BACKTEST_MAX_CHUNKS=%d", n)}, "backtest", "--cases", p)
 	if !strings.Contains(out, fmt.Sprintf("embedded %d", n-1)) || !strings.Contains(out, "verdict: pass") ||
 		w.embedRuns() != runs+1 || w.embedded()-before != n-1 {
 		t.Errorf("one below the limit:\n%s", out)
@@ -918,7 +918,7 @@ func TestABadFindingIsDroppedAndLogged(t *testing.T) {
 	w := newWatchWorld(t, ".", "alpha")
 	twoACs(w)
 	finding := func(goal, ac, quote string) []string {
-		return []string{fmt.Sprintf(`REDE_FAKE_ANSWER={"finding":{"goal":%q,"ac_quote":%q,"goal_quote":%q,`+
+		return []string{fmt.Sprintf(`RECUE_FAKE_ANSWER={"finding":{"goal":%q,"ac_quote":%q,"goal_quote":%q,`+
 			`"gap":"g","question":"Does it still hold?"}}`, goal, ac, quote)}
 	}
 	for _, f := range [][]string{finding("G1", "first plan", "AGENT-CONTEXT"), finding("G9", "first plan", "ROOT-GOAL"),
@@ -931,7 +931,7 @@ func TestABadFindingIsDroppedAndLogged(t *testing.T) {
 	if n := w.countLog(notes.KindDrop); n != 4 {
 		t.Errorf("%d drops logged", n)
 	}
-	if out := w.okW([]string{`REDE_FAKE_ANSWER={"notes":[]}`}, "backtest", "--judge", "--max-calls", "1"); !strings.Contains(out,
+	if out := w.okW([]string{`RECUE_FAKE_ANSWER={"notes":[]}`}, "backtest", "--judge", "--max-calls", "1"); !strings.Contains(out,
 		"call failed: the judge's answer did not match its schema: it has no finding field") {
 		t.Errorf("an answer with no finding field:\n%s", out)
 	}
@@ -948,7 +948,7 @@ func TestTwoJudgesShareTheCap(t *testing.T) {
 	w := newWatchWorld(t, ".", "alpha")
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	w.acSession("a1", 30, 10, "@ac plan")
-	// 28 calls today, and one release call an older rede logged today, as it wrote it: 29 in all.
+	// 28 calls today, and one release call a release before v0.11.0 logged today, as it wrote it: 29 in all.
 	w.writeLog(28, time.Now())
 	at := time.Now().UTC().Format(time.RFC3339)
 	f, err := os.OpenFile(filepath.Join(w.state, "log.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
@@ -960,7 +960,7 @@ func TestTwoJudgesShareTheCap(t *testing.T) {
 	var wg sync.WaitGroup
 	outs := make([]string, 2)
 	wg.Go(func() {
-		out, errs, code := w.run([]string{"REDE_FAKE_MODE=stall", "REDE_TEST_CALL_TIMEOUT=5s"}, "backtest", "--judge")
+		out, errs, code := w.run([]string{"RECUE_FAKE_MODE=stall", "RECUE_TEST_CALL_TIMEOUT=5s"}, "backtest", "--judge")
 		outs[0] = fmt.Sprintf("first: exit %d\n%s%s", code, out, errs)
 	})
 	// The second judge starts while the first one's call runs, so only the judge lock keeps it out.
@@ -1005,10 +1005,10 @@ func gone(pid int) bool {
 	return false
 }
 
-// AT6, through the judge: a call that outlives its killed rede keeps the judge lock, so the next judge
+// AT6, through the judge: a call that outlives its killed recue keeps the judge lock, so the next judge
 // neither calls nor clears the call's folder. Past the call's deadline, the next judge ends the call and
 // clears its folder under the lock.
-func TestAJudgeCallOutlivesItsKilledRede(t *testing.T) {
+func TestAJudgeCallOutlivesItsKilledRecue(t *testing.T) {
 	t.Parallel()
 	w := newWatchWorld(t, ".", "alpha")
 	twoACs(w)
@@ -1016,8 +1016,8 @@ func TestAJudgeCallOutlivesItsKilledRede(t *testing.T) {
 	must(t, err)
 	first := exec.Command(exe, "backtest", "--judge", "--max-calls", "1")
 	first.Dir = w.root
-	first.Env = append(append(append([]string{}, w.env...), w.extra...), "REDE_TEST_ROLE=rede",
-		"REDE_FAKE_MODE=stall", "REDE_TEST_CALL_TIMEOUT=3s")
+	first.Env = append(append(append([]string{}, w.env...), w.extra...), "RECUE_TEST_ROLE=recue",
+		"RECUE_FAKE_MODE=stall", "RECUE_TEST_CALL_TIMEOUT=3s")
 	must(t, first.Start())
 	start := time.Now()
 	waitFile(t, filepath.Join(w.fakeLog, "stall.pids"))
@@ -1092,12 +1092,12 @@ func TestAnUnjudgedCaseMakesTheVerdictInconclusive(t *testing.T) {
 	p := w.cases(`{"pass":{"retrieved":1,"conflicts":0,"agreements":1},"cases":[` +
 		`{"ac":"alpha/gavel/ac20-test.md","label":"conflict","goal":"ROOT-GOAL"},` +
 		`{"ac":"alpha/gavel/ac21-test.md","label":"agreement"}]}`)
-	out := w.okW([]string{"REDE_FAKE_MODE=exit"}, "backtest", "--cases", p, "--judge")
+	out := w.okW([]string{"RECUE_FAKE_MODE=exit"}, "backtest", "--cases", p, "--judge")
 	if !strings.Contains(out, "silent on 0 of 1 agreements") ||
 		!strings.Contains(out, "verdict: inconclusive, since 2 listed cases with a candidate were not judged") {
 		t.Errorf("failed calls:\n%s", out)
 	}
-	drop := `REDE_FAKE_ANSWER={"finding":{"goal":"G9","ac_quote":"plan","goal_quote":"ROOT-GOAL","gap":"g",` +
+	drop := `RECUE_FAKE_ANSWER={"finding":{"goal":"G9","ac_quote":"plan","goal_quote":"ROOT-GOAL","gap":"g",` +
 		`"question":"q"}}`
 	out = w.okW([]string{drop}, "backtest", "--cases", p, "--judge")
 	if !strings.Contains(out, "silent on 0 of 1 agreements") || strings.Contains(out, "false warning") ||
@@ -1129,14 +1129,14 @@ func TestTheVerdictAndItsOutcomes(t *testing.T) {
 		`{"ac":"alpha/gavel/ac20-test.md","label":"conflict","goal":"ROOT-GOAL"},` +
 		`{"ac":"alpha/gavel/ac21-test.md","label":"agreement"}]}`)
 	// The judge warns only on the AC that says "first": pass.
-	warnFirst := `REDE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"first","goal_quote":"ROOT-GOAL","gap":"g",` +
+	warnFirst := `RECUE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"first","goal_quote":"ROOT-GOAL","gap":"g",` +
 		`"question":"q"}}`
-	if out := w.okW([]string{warnFirst, "REDE_FAKE_ANSWER_IF=@ac first"}, "backtest", "--cases", both,
+	if out := w.okW([]string{warnFirst, "RECUE_FAKE_ANSWER_IF=@ac first"}, "backtest", "--cases", both,
 		"--judge"); !strings.Contains(out, "verdict: pass") {
 		t.Errorf("want pass:\n%s", out)
 	}
 	// The judge warns on both: a false warning, and fail.
-	warn := `REDE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"plan","goal_quote":"ROOT-GOAL","gap":"g",` +
+	warn := `RECUE_FAKE_ANSWER={"finding":{"goal":"G1","ac_quote":"plan","goal_quote":"ROOT-GOAL","gap":"g",` +
 		`"question":"q"}}`
 	out := w.okW([]string{warn}, "backtest", "--cases", both, "--judge")
 	for _, want := range []string{"named the right goal for 1 of 1 conflicts; silent on 0 of 1 agreements",
@@ -1146,9 +1146,9 @@ func TestTheVerdictAndItsOutcomes(t *testing.T) {
 		}
 	}
 	// A finding on another goal is a miss.
-	other := `REDE_FAKE_ANSWER={"finding":{"goal":"G2","ac_quote":"plan","goal_quote":"OTHER-GOAL","gap":"g",` +
+	other := `RECUE_FAKE_ANSWER={"finding":{"goal":"G2","ac_quote":"plan","goal_quote":"OTHER-GOAL","gap":"g",` +
 		`"question":"q"}}`
-	out = w.okW([]string{other, "REDE_FAKE_ANSWER_IF=@ac first"}, "backtest", "--cases", both, "--judge")
+	out = w.okW([]string{other, "RECUE_FAKE_ANSWER_IF=@ac first"}, "backtest", "--cases", both, "--judge")
 	if !strings.Contains(out, `finding on another goal: alpha/gavel/ac20-test.md, goal "ROOT-GOAL": the judge named`) ||
 		!strings.Contains(out, "verdict: fail") {
 		t.Errorf("another goal:\n%s", out)

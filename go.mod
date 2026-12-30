@@ -1,4 +1,4 @@
-module github.com/queone/rede
+module github.com/queone/recue
 
 go 1.27.5
 

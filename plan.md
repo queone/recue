@@ -1,4 +1,4 @@
-# rede Plan
+# recue Plan
 
 ## Ideas To Explore
 
@@ -6,7 +6,7 @@ Highest IE number used: 14
 
 ### Deferred
 
-- IE9: Review the session watcher after its first live week. Use `rede log` and
+- IE9: Review the session watcher after its first live week. Use `recue log` and
   reported misses to count eligible plan stops, timely useful questions, repeats,
   late questions and missed decisions. If no eligible plans appeared, record that
   the week gave too little evidence. Prioritize fixes by what affected a decision.
@@ -28,7 +28,7 @@ Highest IE number used: 14
   - Evidence of a slow acknowledgment: Codex showed `Hook failed` on three prompts on
     December 28. Each prompt reached Codex. Each `UserPromptSubmit` hook exited 1 after
     about one second, and the watcher's latest error for the session was `i/o timeout`.
-    In `cmd/rede/live.go`, one 1-second deadline covers the dial, the greeting and the
+    In `cmd/recue/live.go`, one 1-second deadline covers the dial, the greeting and the
     reply after the watcher handles the event, and the hook also pauses the repository.
     The warning now names the step that failed, and the service's `timings` file splits
     each reply into store steps. Use them to find which wait expires and whether the
@@ -41,7 +41,7 @@ Highest IE number used: 14
   - The plan for the Python-free embedder was open for about six minutes in Claude
     Code, and the watcher recorded no plan stop or notice. The cause is open.
   - The watch service outlives its clients when Codex runs through its app-server
-    daemon. `clientProcess` in `cmd/rede/live.go` records the first ancestor named
+    daemon. `clientProcess` in `cmd/recue/live.go` records the first ancestor named
     `codex`, which is the long-lived daemon, so a Codex session never looks ended and
     the service never exits. After every session closed, the index still held two
     Codex clients tied to that daemon, both in the root folder. One of them was later
@@ -53,7 +53,7 @@ Highest IE number used: 14
     as inconclusive.
 
 - IE11: Consider a Swift embedding helper built on `ml-explore/mlx-swift-lm`'s
-  `MLXEmbedders`, which runs `BAAI/bge-small-en-v1.5` on MLX, if `rede` comes to
+  `MLXEmbedders`, which runs `BAAI/bge-small-en-v1.5` on MLX, if `recue` comes to
   fine-tune its embedding model on real data. `llama.cpp` runs models but does not
   train them. A `gavel` repository builds one stack, so the helper would live in a
   child repository. Deferred until fine-tuning is planned.
@@ -64,7 +64,7 @@ Highest IE number used: 14
   more than the embedding scores would. Options: a score floor or a margin over the
   turn's typical score, fewer matches sent, or skipping the call when every score is
   low. Calibrate on labeled cases from normal use, kept apart from the cases that test
-  the result. Revisit when `rede log` and reported misses show repeated wrong notes,
+  the result. Revisit when `recue log` and reported misses show repeated wrong notes,
   missed connections, or calls that find nothing.
 
 ### Open
@@ -78,10 +78,10 @@ Highest IE number used: 14
   undecided. If the user already knows, stay quiet. The user chooses what to do.
   Plan approval is the first place to try this. Use timely notices, needless
   interruptions and missed connections from live use to choose what to tune next.
-  - Test: one ordinary Codex session started in the `rede` checkout. It passes when
-    `rede` shows a useful, cited finding from another session inside Codex before
+  - Test: one ordinary Codex session started in the `recue` checkout. It passes when
+    `recue` shows a useful, cited finding from another session inside Codex before
     the user approves the plan, without the user asking for a review or relaying it.
-    A notice shown only in `rede watch` does not pass.
+    A notice shown only in `recue watch` does not pass.
 
 - IE12: Replace the hooks with session discovery, file watching and direct delivery.
   Treat each Claude Code or Codex session as the unit, keyed by its session ID. Write
@@ -103,7 +103,7 @@ Highest IE number used: 14
     prompt and the agent's turn end in the transcript lines.
   - Delivery to Claude: the session's inbox socket, the one cross-session messaging
     uses. Its path is `messagingSocketPath` in the session's per-process file, beside
-    the session ID and `status`. rede writes one JSON line,
+    the session ID and `status`. recue writes one JSON line,
     `{"type":"user","message":{"role":"user","content":NOTE}}`, and closes the
     connection. Tested: an idle session starts a turn and shows the note; a busy
     session queues it and runs it as its own turn when the current one ends. Claude
@@ -121,14 +121,14 @@ Highest IE number used: 14
     session shows the note on its next turn, and a busy one at the end of the running
     turn. The daemon's socket speaks WebSocket; `codex app-server proxy` alone did
     not answer. A TUI started with `-c` overrides or `--no-daemon` runs its own app
-    server, and rede cannot reach it. `turn/start` and
+    server, and recue cannot reach it. `turn/start` and
     `turn/steer` are ruled out, since they would look like user input. Generate the
     message shapes with `codex app-server generate-json-schema` for the installed
     version, since the protocol is experimental.
-  - Service start: each session's own rede child starts the service if it is not
-    running. In Claude, that is a plain user-level `rede` MCP server entry; Claude
+  - Service start: each session's own recue child starts the service if it is not
+    running. In Claude, that is a plain user-level `recue` MCP server entry; Claude
     starts it with each session and passes `CLAUDE_CODE_SESSION_ID`. In Codex, it is
-    a `rede` MCP server entry in the Codex configuration. Tested: for a session on
+    a `recue` MCP server entry in the Codex configuration. Tested: for a session on
     the daemon, the daemon starts one child per thread, with no thread ID in its
     environment, and ends it when the thread unloads, about 60 s after its last
     client leaves. Neither client reads the child's messages. No login agent and no
@@ -141,10 +141,10 @@ Highest IE number used: 14
     service and retries, which covers a start that races a shutdown. Check that Codex
     keeps its MCP child running for the whole session.
   - Removal: drop the hooks, the 1 s handshake, its pause and recovery, the Codex hook
-    trust entries and the process-ancestor liveness check. `rede install` removes its
+    trust entries and the process-ancestor liveness check. `recue install` removes its
     existing hooks.
   - Scope: read and keep every interactive session on the Mac, wherever it started
-    or works. No folder limits what rede reads or keeps.
+    or works. No folder limits what recue reads or keeps.
     The saved `all` choice covers this on upgrade. Per-work-tree opt-in still controls live judging
     and delivery until direct delivery ships.
   - Late notes: a missed prompt hook leaves the receipt's prompt time stale, so the
@@ -154,11 +154,11 @@ Highest IE number used: 14
     every session, and Codex's `thread/inject_items` every session the daemon hosts,
     with no per-session step, no plugin and no launch flag.
   - Retire the release-notes tool: `rede event`, `rede notes`, the release fact
-    gathering and its call. `rede close` stays, for watcher findings. A release happens
+    gathering and its call. `recue close` stays, for watcher findings. A release happens
     in a session, so its evidence is already in trail. A later turn in an affected repository's session
     finds it like any other evidence. No separate release trigger.
   - Cost: keep the daily cap at 30 calls. A replay of busier past work suggests about
-    90 question turns a day. Raise the cap only if `rede log` shows daily-cap refusals
+    90 question turns a day. Raise the cap only if `recue log` shows daily-cap refusals
     in normal use.
   - Docs: at the final documentation pass, rewrite `arch.md`'s design section as two
     indexes (trail and compass), two triggers (a new or changed plan, and an agent turn

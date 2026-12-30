@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 func TestHookDeadlineIndependentOfIndex(t *testing.T) {
@@ -130,7 +130,7 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			args := []string{conflict}
 			if tc.outcome == "revoked" {
-				args = append(args, "REDE_FAKE_REVOKE_ON_QUERY=1")
+				args = append(args, "RECUE_FAKE_REVOKE_ON_QUERY=1")
 			}
 			l := newLive(t)
 			// This fixture tests a valid whole-directory grant. Other tests cover linked plans.

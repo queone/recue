@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/embed"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 type pilot struct {
@@ -70,7 +70,7 @@ const promptOutcome = "PromptOutcome"
 func (p pilot) hook(client string, reader io.Reader, output ...io.Writer) error {
 	arrived := time.Now()
 	if client != "claude" && client != "codex" {
-		return usageError{"usage: rede hook claude|codex"}
+		return usageError{"usage: recue hook claude|codex"}
 	}
 	scope, e := p.scope()
 	if errors.Is(e, watch.ErrNoScope) || (e == nil && scope.AllRoot == "" && len(scope.Sources) == 0) {
@@ -125,7 +125,7 @@ func (p pilot) send(sig watch.Signal, repo string, until time.Time, launch func(
 			return nil
 		}
 		if errors.Is(e, errRefused) || errors.Is(e, errRefusedUnpaused) {
-			err := fmt.Errorf("the watcher could not record %s; see rede watch", sig.Hook.Event)
+			err := fmt.Errorf("the watcher could not record %s; see recue watch", sig.Hook.Event)
 			// The service says whether its own pause persisted. Only when it did not does
 			// the hook pause, so the service's reason is never replaced.
 			if errors.Is(e, errRefusedUnpaused) {
@@ -981,7 +981,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		return p.display(stdout)
 	case "missed":
 		if len(pos) < 3 {
-			return usageError{"usage: rede missed PLAN SOURCE EVIDENCE"}
+			return usageError{"usage: recue missed PLAN SOURCE EVIDENCE"}
 		}
 		scope, e := p.scope()
 		if e != nil {
@@ -1002,7 +1002,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		})
 	case "close":
 		if !slices.Contains([]string{"useful", "wrong", "late"}, pos[1]) {
-			return usageError{"usage: rede close W-ID useful|wrong|late REASON"}
+			return usageError{"usage: recue close W-ID useful|wrong|late REASON"}
 		}
 		return p.disk.Update(func(d *watch.LiveData) error {
 			n, ok := d.Notices[pos[0]]

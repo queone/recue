@@ -39,7 +39,7 @@ func isWrapper(s string) bool {
 	return t == ""
 }
 
-// record is the part of a Claude or Codex transcript line that rede reads. Only the record types rede reads
+// record is the part of a Claude or Codex transcript line that recue reads. Only the record types recue reads
 // are decoded in full: a Claude user or assistant record, and a Codex session_meta or response_item.
 type record struct {
 	UUID, ParentUUID string
@@ -53,8 +53,8 @@ type record struct {
 	SessionID        string         `json:"sessionId"`
 	Message          *claudeMessage `json:"message"`
 	Payload          *codexPayload  `json:"payload"`
-	codex            bool           // a Codex record of a type rede reads
-	read             bool           // a type rede reads
+	codex            bool           // a Codex record of a type recue reads
+	read             bool           // a type recue reads
 	blocks           []block        // the message's content
 	noContent        bool           // the message has no content
 	badContent       bool           // the content is not text or a list of blocks
@@ -88,14 +88,14 @@ type codexPayload struct {
 	ThreadSource string          `json:"thread_source"`
 }
 
-// Record types rede reads in full: Claude's user and assistant records, and Codex's session_meta and
+// Record types recue reads in full: Claude's user and assistant records, and Codex's session_meta and
 // response_item records.
 var (
 	claudeTypes = []string{"user", "assistant"}
 	codexTypes  = []string{"session_meta", "response_item"}
 )
 
-// parseRecord decodes one transcript line. A line that is not a JSON object, or a record of a type rede reads
+// parseRecord decodes one transcript line. A line that is not a JSON object, or a record of a type recue reads
 // that does not decode, is an error. Other record types give only their type and, when it decodes, their time.
 func parseRecord(line []byte) (record, error) {
 	var top struct {
@@ -144,11 +144,11 @@ func parseRecord(line []byte) (record, error) {
 	return r, nil
 }
 
-// blockNeeds lists, for each block type rede reads, the fields it reads.
+// blockNeeds lists, for each block type recue reads, the fields it reads.
 var blockNeeds = map[string][]string{"text": {"text"}, "input_text": {"text"}, "output_text": {"text"},
 	"tool_use": {"id", "name", "input"}, "tool_result": {"tool_use_id"}}
 
-// blocksWhole reports whether each block has a type and every field rede reads for that type.
+// blocksWhole reports whether each block has a type and every field recue reads for that type.
 func blocksWhole(content json.RawMessage) bool {
 	var bs []map[string]json.RawMessage
 	if json.Unmarshal(content, &bs) != nil {
@@ -205,7 +205,7 @@ func genuineUserInput(r record) bool {
 	return false
 }
 
-// missing names a field rede reads that a record of a type it reads lacks, or "".
+// missing names a field recue reads that a record of a type it reads lacks, or "".
 func (r record) missing() string {
 	switch {
 	case !r.read:
@@ -232,7 +232,7 @@ func (r record) missing() string {
 	case r.noContent:
 		return "message content"
 	case r.badContent:
-		return "message content rede can read"
+		return "message content recue can read"
 	}
 	return ""
 }
@@ -417,7 +417,7 @@ type transcript struct {
 }
 
 // readTranscript reads one Claude or Codex transcript whole. A line ending in a newline that does not parse,
-// or a record without a field rede reads, is a problem. A last line with no newline is read when it parses;
+// or a record without a field recue reads, is a problem. A last line with no newline is read when it parses;
 // when it does not, a live transcript is still being written there, and an archive is cut short.
 func readTranscript(path, root string, archive bool, scope Scope) transcript {
 	var t transcript

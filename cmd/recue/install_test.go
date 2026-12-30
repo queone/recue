@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 // Serve this checkout as @latest using a file proxy. No published binary or network is involved.
@@ -93,7 +93,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	}
 	cfg := filepath.Join(home, "Claude conf", "settings.json")
 	codex := filepath.Join(home, "Codex conf", "hooks.json")
-	write(t, cfg, `{"disableAllHooks":true,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/bin/rede hook claude"},{"type":"command","command":"keep-me"}]}]}}`)
+	write(t, cfg, `{"disableAllHooks":true,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/bin/recue hook claude"},{"type":"command","command":"keep-me"}]}]}}`)
 	must(t, os.Chmod(cfg, 0640))
 	if runtime.GOOS == "darwin" {
 		must(t, exec.Command("/bin/chmod", "+a", "everyone allow readattr", cfg).Run())
@@ -102,7 +102,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	modcache, e := exec.Command("go", "env", "GOMODCACHE").Output()
 	must(t, e)
 	proxy := candidateProxy(t, filepath.Join(base, "proxy")) + ",file://" + filepath.Join(strings.TrimSpace(string(modcache)), "cache", "download")
-	env := []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "GOCACHE=" + strings.TrimSpace(string(cache)), "GOBIN=" + bin, "GOPROXY=" + proxy, "GOSUMDB=off", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + filepath.Dir(cfg), "CODEX_HOME=" + filepath.Dir(codex)}
+	env := []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "GOCACHE=" + strings.TrimSpace(string(cache)), "GOBIN=" + bin, "GOPROXY=" + proxy, "GOSUMDB=off", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "RECUE_ROOT=" + root, "RECUE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + filepath.Dir(cfg), "CODEX_HOME=" + filepath.Dir(codex)}
 	run := func(input string, extra []string, args ...string) (string, error) {
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = home
@@ -111,13 +111,13 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 		b, e := cmd.CombinedOutput()
 		return string(b), e
 	}
-	binary := filepath.Join(bin, "rede")
-	out, e := run("", nil, gobin, "run", programURL+"/cmd/rede@latest", "install")
+	binary := filepath.Join(bin, "recue")
+	out, e := run("", nil, gobin, "run", programURL+"/cmd/recue@latest", "install")
 	if e != nil || !strings.Contains(out, "codex hooks registered") {
 		t.Fatalf("bootstrap: %v %s", e, out)
 	}
 	out, e = run("", nil, binary, "-v")
-	if e != nil || strings.TrimSpace(out) != "rede v"+programVersion {
+	if e != nil || strings.TrimSpace(out) != "recue v"+programVersion {
 		t.Fatal(out, e)
 	}
 	// No repository access or state starts when the operator skips scope selection.
@@ -142,7 +142,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 					if h.Command == "keep-me" {
 						continue
 					}
-					if !strings.HasSuffix(h.Command, " hook "+client) || strings.Contains(h.Command, "/old/bin/rede") {
+					if !strings.HasSuffix(h.Command, " hook "+client) || strings.Contains(h.Command, "/old/bin/recue") {
 						t.Fatal(h.Command)
 					}
 					want := ""
@@ -215,8 +215,8 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	// Retry from a clean shell. A default state with a different grant must not take over.
 	oldHooks, e := os.ReadFile(cfg)
 	must(t, e)
-	write(t, filepath.Join(home, ".local/state/rede", watch.ScopeFile), `{"sources":["different"]}`)
-	_, e = run("", []string{"REDE_ROOT=", "REDE_STATE=", "CLAUDE_CONFIG_DIR=", "CODEX_HOME="}, binary, "install")
+	write(t, filepath.Join(home, ".local/state/recue", watch.ScopeFile), `{"sources":["different"]}`)
+	_, e = run("", []string{"RECUE_ROOT=", "RECUE_STATE=", "CLAUDE_CONFIG_DIR=", "CODEX_HOME="}, binary, "install")
 	must(t, e)
 	gotHooks, e := os.ReadFile(cfg)
 	must(t, e)
@@ -250,13 +250,13 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 		_, e = run("", nil, binary, "install")
 		must(t, e)
 		for _, client := range [][2]string{{cfg, "claude"}, {codex, "codex"}} {
-			if strings.Contains(check(client[0], client[1]), "REDE_ROOT=") {
+			if strings.Contains(check(client[0], client[1]), "RECUE_ROOT=") {
 				t.Fatal("all hook kept obsolete root")
 			}
 		}
 	}
 	// Observe the environment at the configured executable, after the bootstrap has exited.
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$REDE_ROOT\" \"$REDE_STATE\" \"$1\" \"$2\"\n"
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$RECUE_ROOT\" \"$RECUE_STATE\" \"$1\" \"$2\"\n"
 	must(t, os.WriteFile(binary, []byte(stub), 0755))
 	for _, pair := range [][2]string{{cfg, "claude"}, {codex, "codex"}} {
 		cmd := exec.Command("/bin/sh", "-c", check(pair[0], pair[1]))
@@ -274,7 +274,7 @@ func TestInstallerExplicitOff(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "root")
 	must(t, os.Mkdir(root, 0700))
-	t.Setenv("REDE_ROOT", root)
+	t.Setenv("RECUE_ROOT", root)
 	_, on, e := installScope(bufio.NewReader(strings.NewReader("all\n\n")), io.Discard, home, home)
 	must(t, e)
 	if !on {
@@ -290,10 +290,10 @@ func TestInstallerExplicitOff(t *testing.T) {
 func TestInstallerRespectsConditionalManualHook(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
-	for _, cmd := range []string{" /old/bin/rede\thook codex ", "sh -c 'rede hook codex'", "env CMD=rede helper", "sh -c '\"/old/rede\" hook codex'"} {
+	for _, cmd := range []string{" /old/bin/recue\thook codex ", "sh -c 'recue hook codex'", "env CMD=recue helper", "sh -c '\"/old/recue\" hook codex'"} {
 		original := fmt.Sprintf(`{"hooks":{"SessionStart":[{"matcher":"resume","hooks":[{"type":"command","command":%q}]}]}}`, cmd)
 		write(t, path, original)
-		if e := registerHooks(path, "codex", "/new/bin/rede hook codex"); e == nil {
+		if e := registerHooks(path, "codex", "/new/bin/recue hook codex"); e == nil {
 			t.Fatal("broadened conditional hook", cmd)
 		}
 		b, e := os.ReadFile(path)
@@ -304,16 +304,17 @@ func TestInstallerRespectsConditionalManualHook(t *testing.T) {
 	}
 }
 
-// A hook from the retired Python setup is no longer rede's own, so install refuses it unchanged.
-func TestInstallerRefusesRetiredPythonHook(t *testing.T) {
+// A recue hook that carries settings install never writes is not install's own, so install refuses it
+// unchanged.
+func TestInstallerRefusesHookWithUnknownSettings(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
-	old := "env REDE_ROOT=/r REDE_STATE=/s REDE_PYTHON=/v/bin/python CLAUDE_CONFIG_DIR=/c CODEX_HOME=/x " +
-		"REDE_EMBED_MODEL=old/model HF_HUB_CACHE=/h /old/bin/rede hook claude"
+	old := "env RECUE_ROOT=/r RECUE_STATE=/s RECUE_PYTHON=/v/bin/python CLAUDE_CONFIG_DIR=/c CODEX_HOME=/x " +
+		"RECUE_EMBED_MODEL=old/model HF_HUB_CACHE=/h /old/bin/recue hook claude"
 	original := fmt.Sprintf(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%q}]}]}}`, old)
 	write(t, path, original)
-	e := registerHooks(path, "claude", "/new/bin/rede hook claude")
-	if e == nil || !strings.Contains(e.Error(), "ambiguous rede hook") {
+	e := registerHooks(path, "claude", "/new/bin/recue hook claude")
+	if e == nil || !strings.Contains(e.Error(), "ambiguous recue hook") {
 		t.Fatal("accepted a retired hook:", e)
 	}
 	b, err := os.ReadFile(path)
@@ -340,7 +341,7 @@ func TestIndividualGrantsDoNotShareLiveEvidenceAcrossRoots(t *testing.T) {
 	if !strings.Contains(first, "1 compass chunks") {
 		t.Fatal(first)
 	}
-	second := w.okW([]string{"REDE_ROOT=" + filepath.Join(w.base, "second")}, "log")
+	second := w.okW([]string{"RECUE_ROOT=" + filepath.Join(w.base, "second")}, "log")
 	if strings.Contains(second, "1 compass chunks") {
 		t.Fatal("shared first root's evidence")
 	}

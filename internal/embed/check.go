@@ -22,7 +22,7 @@ type Check struct {
 }
 
 // ProbeText is the one fixed string the offline check embeds; no session text reaches the probe.
-const ProbeText = "rede offline check"
+const ProbeText = "recue offline check"
 
 // CheckLocal checks every pinned file's SHA-256, then embeds ProbeText with the same child the watcher
 // runs. It downloads nothing.

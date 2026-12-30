@@ -36,8 +36,8 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func TestRunProcPassesInputAndReturnsOutput(t *testing.T) {
 	t.Parallel()
-	bin := script(t, "rede-test-agent", "cat; echo err >&2\n")
-	out, stderr, err := runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(),
+	bin := script(t, "recue-test-agent", "cat; echo err >&2\n")
+	out, stderr, err := runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(),
 		env: withPath("relative:" + bin + ":/usr/bin:/bin"), stdin: []byte("facts"), timeout: 5 * time.Second})
 	if err != nil || string(out) != "facts" || stderr != "err\n" {
 		t.Errorf("out %q stderr %q err %v", out, stderr, err)
@@ -47,10 +47,10 @@ func TestRunProcPassesInputAndReturnsOutput(t *testing.T) {
 func TestRunProcKillsTheGroupAtTheTimeLimit(t *testing.T) {
 	t.Parallel()
 	pids := filepath.Join(t.TempDir(), "pids")
-	bin := script(t, "rede-test-agent", "sleep 60 & echo $! > "+pids+"; sleep 60\n")
+	bin := script(t, "recue-test-agent", "sleep 60 & echo $! > "+pids+"; sleep 60\n")
 	var leader int
 	start := time.Now()
-	_, _, err := runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: withPath(bin + ":/usr/bin:/bin"),
+	_, _, err := runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: withPath(bin + ":/usr/bin:/bin"),
 		timeout: 300 * time.Millisecond, started: func(pgid int, _ string) error { leader = pgid; return nil }})
 	if !errors.Is(err, errTimeout) || time.Since(start) > 10*time.Second {
 		t.Fatalf("err %v after %s", err, time.Since(start))
@@ -65,14 +65,14 @@ func TestRunProcKillsTheGroupAtTheTimeLimit(t *testing.T) {
 
 func TestRunProcReportsAFailedExitAndAStartRefusal(t *testing.T) {
 	t.Parallel()
-	bin := script(t, "rede-test-agent", "echo bad >&2; exit 3\n")
+	bin := script(t, "recue-test-agent", "echo bad >&2; exit 3\n")
 	env := withPath(bin + ":/usr/bin:/bin")
-	_, stderr, err := runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second})
+	_, stderr, err := runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second})
 	if err == nil || !strings.Contains(err.Error(), "status 3") || stderr != "bad\n" {
 		t.Errorf("exit: %v %q", err, stderr)
 	}
 	refused := errors.New("no")
-	_, _, err = runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second,
+	_, _, err = runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second,
 		started: func(int, string) error { return refused }})
 	if !errors.Is(err, refused) {
 		t.Errorf("started refusal: %v", err)
@@ -80,14 +80,14 @@ func TestRunProcReportsAFailedExitAndAStartRefusal(t *testing.T) {
 }
 
 // TestTheProgramWaitsForItsRecord shows that the program runs only after the started hook returns, and never
-// when rede closes the gate unreleased, as when it dies before it records the call.
+// when recue closes the gate unreleased, as when it dies before it records the call.
 func TestTheProgramWaitsForItsRecord(t *testing.T) {
 	t.Parallel()
 	mark := filepath.Join(t.TempDir(), "ran")
-	bin := script(t, "rede-test-agent", "echo $$ > "+mark+"\n")
+	bin := script(t, "recue-test-agent", "echo $$ > "+mark+"\n")
 	env := withPath(bin + ":/usr/bin:/bin")
 	var leader int
-	_, _, err := runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second,
+	_, _, err := runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: env, timeout: 5 * time.Second,
 		started: func(pgid int, _ string) error {
 			leader = pgid
 			time.Sleep(200 * time.Millisecond)
@@ -101,7 +101,7 @@ func TestTheProgramWaitsForItsRecord(t *testing.T) {
 		t.Errorf("the program did not run as the group leader %d: %q %v", leader, b, err)
 	}
 	os.Remove(mark)
-	g, err := startGated(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: env})
+	g, err := startGated(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: env})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,17 +116,17 @@ func TestTheProgramWaitsForItsRecord(t *testing.T) {
 
 func TestTheProgramComesFromTheCallersPath(t *testing.T) {
 	t.Parallel()
-	bin := script(t, "rede-test-agent", "echo mine\n")
+	bin := script(t, "recue-test-agent", "echo mine\n")
 	// A file this user may not run does not hide a later one that it may.
 	locked := t.TempDir()
-	os.WriteFile(filepath.Join(locked, "rede-test-agent"), []byte("#!/bin/sh\n"), 0o611)
+	os.WriteFile(filepath.Join(locked, "recue-test-agent"), []byte("#!/bin/sh\n"), 0o611)
 	var ran string
-	out, _, err := runProc(runSpec{name: "rede-test-agent", dir: t.TempDir(), env: withPath(locked + ":" + bin),
+	out, _, err := runProc(runSpec{name: "recue-test-agent", dir: t.TempDir(), env: withPath(locked + ":" + bin),
 		timeout: 5 * time.Second, started: func(_ int, p string) error { ran = p; return nil }})
-	if err != nil || string(out) != "mine\n" || (os.Getuid() != 0 && ran != filepath.Join(bin, "rede-test-agent")) {
+	if err != nil || string(out) != "mine\n" || (os.Getuid() != 0 && ran != filepath.Join(bin, "recue-test-agent")) {
 		t.Errorf("ran %s: %q %v", ran, out, err)
 	}
-	if _, _, err := runProc(runSpec{name: "rede-test-agent", env: withPath("/nonexistent")}); err == nil ||
+	if _, _, err := runProc(runSpec{name: "recue-test-agent", env: withPath("/nonexistent")}); err == nil ||
 		!strings.Contains(err.Error(), "not on PATH") {
 		t.Errorf("missing program: %v", err)
 	}

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 // grantAll grants the whole root, opts alpha in, and writes an earlier root session that wants a manifest.
@@ -152,7 +152,7 @@ func TestFollowShortSessionBetweenScans(t *testing.T) {
 	l := newLive(t)
 	l.grantAll()
 	l.claudeTurn("early", "alpha", "alpha", "@s88 an earlier unrelated turn", "Which colour?")
-	l.start(conflict, "REDE_FILE_EVENTS=off", "REDE_RESCAN=1s")
+	l.start(conflict, "RECUE_FILE_EVENTS=off", "RECUE_RESCAN=1s")
 	l.claudeTurn("short", "alpha", "alpha", "outline the change", "For alpha AC7 omit manifest?")
 	until(t, func() bool { return strings.Contains(l.turns(), "session short turn end-2 ready") })
 	if len(l.calls()) != 1 || strings.Contains(l.turns(), "early") {
@@ -208,7 +208,7 @@ func TestFollowRestartJudgesOnce(t *testing.T) {
 	}
 	// A crash during a call: its start is in the ledger and its claim is stored.
 	l.crash()
-	l.start(conflict, "REDE_FAKE_WAIT_GATE=1")
+	l.start(conflict, "RECUE_FAKE_WAIT_GATE=1")
 	third := l.claudeTurn("r1", "alpha", "alpha", "and once more", "For alpha AC7 omit manifest again?")
 	until(t, func() bool { return l.countLog(notes.KindCallStart) == 3 })
 	l.crash()
@@ -372,9 +372,9 @@ func TestFollowLatencyAndReplacement(t *testing.T) {
 			must(t, os.Chtimes(old, quiet, quiet))
 			l.claudeRunning("old")
 			if mode == "events" {
-				l.start("REDE_RESCAN=60s")
+				l.start("RECUE_RESCAN=60s")
 			} else {
-				l.start("REDE_RESCAN=1s", "REDE_FILE_EVENTS=off")
+				l.start("RECUE_RESCAN=1s", "RECUE_FILE_EVENTS=off")
 			}
 			soon := func(ready func() bool) {
 				t.Helper()
@@ -496,7 +496,7 @@ func TestFollowHooksIgnoredButPrompt(t *testing.T) {
 	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
 }
 
-// AT10 and AT2: a v0.11.0 store loads, and its hook-made session records end at the first scan. rede log lists
+// AT10 and AT2: a v0.11.0 store loads, and its hook-made session records end at the first scan. recue log lists
 // each running session by client and session ID.
 func TestFollowOldStoreAndLog(t *testing.T) {
 	t.Parallel()

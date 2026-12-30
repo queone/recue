@@ -49,7 +49,7 @@ func CheckCodexLink(home, userHome string) error {
 	want := filepath.Join(userHome, "auth.json")
 	q := ShellQuote
 	if _, err := os.Lstat(home); err != nil {
-		return fmt.Errorf("the session's Codex home %s cannot be read (%v), so rede cannot check that its "+
+		return fmt.Errorf("the session's Codex home %s cannot be read (%v), so recue cannot check that its "+
 			"sign-in is still a link to %s; check that %s holds the newest sign-in, then run: mkdir -p %s && "+
 			"ln -sfn %s %s", home, err, want, want, q(home), q(want), q(link))
 	}

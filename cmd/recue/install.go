@@ -13,9 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/queone/rede/internal/agent"
-	"github.com/queone/rede/internal/state"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/agent"
+	"github.com/queone/recue/internal/state"
+	"github.com/queone/recue/internal/watch"
 )
 
 func replaceFile(path string, mode os.FileMode, inherit bool, write func(io.Writer) error) error {
@@ -23,7 +23,7 @@ func replaceFile(path string, mode os.FileMode, inherit bool, write func(io.Writ
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".rede-install-*")
+	f, err := os.CreateTemp(dir, ".recue-install-*")
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func installBinary() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if path, e := exec.LookPath("rede"); e == nil {
+	if path, e := exec.LookPath("recue"); e == nil {
 		current, e := os.Stat(path)
 		running, se := os.Stat(src)
 		if e == nil && se == nil && os.SameFile(current, running) {
@@ -83,7 +83,7 @@ func installBinary() (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("expected an absolute Go bin directory, got %s", dir)
 	}
-	dest := filepath.Join(dir, "rede")
+	dest := filepath.Join(dir, "recue")
 	f, err := os.Open(src)
 	if err != nil {
 		return "", err
@@ -116,7 +116,7 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", false, err
 	}
-	root := os.Getenv("REDE_ROOT")
+	root := os.Getenv("RECUE_ROOT")
 	if root == "" {
 		var saved struct{ AllRoot, Root string }
 		if exists && json.Unmarshal(old, &saved) == nil {
@@ -153,7 +153,7 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 			root = selected
 		}
 	default:
-		return "", false, fmt.Errorf("unknown scope %q; rerun rede install and choose off, individual or all", choice)
+		return "", false, fmt.Errorf("unknown scope %q; rerun recue install and choose off, individual or all", choice)
 	}
 	if root == "~" {
 		root = home
@@ -226,7 +226,7 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, key := range []string{"REDE_ROOT", "REDE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+	for _, key := range []string{"RECUE_ROOT", "RECUE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 		if os.Getenv(key) == "" && prior[key] != "" {
 			if e := os.Setenv(key, prior[key]); e != nil {
 				return e
@@ -263,7 +263,7 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	settings := []string{"REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
+	settings := []string{"RECUE_ROOT=" + root, "RECUE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
 	if root == "" {
 		settings = settings[1:]
 	}
@@ -287,18 +287,18 @@ func install(in io.Reader, out io.Writer) error {
 			continue
 		}
 		if e := registerHooks(client.path, client.name, prefix+" hook "+client.name); e != nil {
-			errs = append(errs, fmt.Errorf("%s: %w; check %s and rerun rede install", client.name, e, client.path))
+			errs = append(errs, fmt.Errorf("%s: %w; check %s and rerun recue install", client.name, e, client.path))
 			continue
 		}
 		fmt.Fprintln(out, client.name, "hooks registered in", client.path)
 	}
 	if !local.supported || local.Dimensions == 0 || setupErr != nil {
-		fmt.Fprintln(out, "Local model unavailable. Run rede doc for details.")
+		fmt.Fprintln(out, "Local model unavailable. Run recue doc for details.")
 	} else {
 		fmt.Fprintln(out, "Local model passed its offline check.")
 	}
 	if !enabled {
-		fmt.Fprintln(out, "Observation is off. Run rede install to select sources.")
+		fmt.Fprintln(out, "Observation is off. Run recue install to select sources.")
 	}
 	fmt.Fprintln(out, "Restart each client and review its hook trust settings. Open the watcher with:\n"+prefix+" watch")
 	return errors.Join(errs...)

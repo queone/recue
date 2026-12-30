@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 // Identity reads only the session header to establish who produced the file.
@@ -64,7 +64,7 @@ var noticeHeader = regexp.MustCompile(`^W-[a-f0-9]{16}(?:[[:space:]]|$)`)
 
 func cleanGoal(s string) string {
 	s = pasted.ReplaceAllString(s, "")
-	if strings.Contains(s, PrivateOrigin) || strings.Contains(s, "<pasted_content") || strings.Contains(s, "rede question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
+	if strings.Contains(s, PrivateOrigin) || strings.Contains(s, "<pasted_content") || strings.Contains(s, "recue question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
 		return ""
 	}
 	var lines []string
@@ -364,7 +364,7 @@ func (d *LiveData) refreshSource(path, client, id, repo, root string, scope Scop
 // sourceRepos lists the allowed repositories that a transcript's lines name: Claude's per-line folder and
 // Codex's turn folder. Lines read before are known from the saved sources; only newer lines are read. waiting
 // is true while a Codex turn's user words wait for its folder. A transcript that names an allowed repository,
-// or started in one, with a line rede cannot read leaves coverage incomplete.
+// or started in one, with a line recue cannot read leaves coverage incomplete.
 func sourceRepos(d *LiveData, path, client, id, launch, root string, scope Scope) (repos []string, waiting bool, err error) {
 	found := map[string]bool{}
 	from, first := int64(-1), ""

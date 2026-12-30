@@ -11,13 +11,13 @@ import (
 	"testing"
 )
 
-// TestRealRuntime is [Manual]: it runs only when $REDE_REAL_DATA names a data folder, downloads the pinned
+// TestRealRuntime is [Manual]: it runs only when $RECUE_REAL_DATA names a data folder, downloads the pinned
 // files there if they are missing, and embeds with the real library on Metal.
 func TestRealRuntime(t *testing.T) {
 	t.Parallel()
-	data := os.Getenv("REDE_REAL_DATA")
+	data := os.Getenv("RECUE_REAL_DATA")
 	if data == "" {
-		t.Skip("set REDE_REAL_DATA to a folder to run the real runtime")
+		t.Skip("set RECUE_REAL_DATA to a folder to run the real runtime")
 	}
 	// Check the files directly: CheckLocal's probe would start this test binary as the child.
 	libMissing, libErr := verifyLibrary(Pinned, data)

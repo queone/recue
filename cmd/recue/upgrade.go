@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 func serviceSocket(dir string) string {
-	return filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock")
+	return filepath.Join("/tmp", fmt.Sprintf("recue-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock")
 }
 
 // The active marker points back to the original store. Keeping that directory
@@ -120,11 +120,11 @@ func stopLegacy(socket string) error {
 	args := strings.TrimSpace(string(command))
 	exe, ok := strings.CutSuffix(args, " watch-service")
 	thisExe, _ := os.Executable()
-	if err != nil || !ok || (exe != thisExe && filepath.Base(exe) != "rede") {
+	if err != nil || !ok || (exe != thisExe && filepath.Base(exe) != "recue") {
 		if err = take(); err == nil {
 			return nil
 		}
-		return errors.New("legacy owner is not a verified rede watch-service")
+		return errors.New("legacy owner is not a verified recue watch-service")
 	}
 	lsof, lookup := exec.LookPath("lsof")
 	if lookup != nil {
@@ -152,7 +152,7 @@ func stopLegacy(socket string) error {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return errors.New("legacy rede watch-service still holds its lock; stop it and retry rede watch")
+	return errors.New("legacy recue watch-service still holds its lock; stop it and retry recue watch")
 }
 
 func (p pilot) upgradeHooks(root string) error {

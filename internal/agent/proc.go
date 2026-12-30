@@ -15,10 +15,10 @@ import (
 // xOK asks access(2) whether this user may run a file.
 const xOK = 1
 
-// maxOutput bounds what rede keeps of a call's standard output.
+// maxOutput bounds what recue keeps of a call's standard output.
 const maxOutput = 16 << 20
 
-// gateExit is the status of a gated start that rede never released.
+// gateExit is the status of a gated start that recue never released.
 const gateExit = 125
 
 // lookPath finds name on the PATH in env, the caller's, like exec.LookPath. It skips relative PATH entries.
@@ -53,13 +53,13 @@ type runSpec struct {
 	started func(pgid int, path string) error
 }
 
-// errTimeout and errSignal end a run that rede stopped.
+// errTimeout and errSignal end a run that recue stopped.
 var (
 	errTimeout = errors.New("ran past its time limit")
-	errSignal  = errors.New("was stopped by a signal to rede")
+	errSignal  = errors.New("was stopped by a signal to recue")
 )
 
-// gated is a started process group whose program waits until rede releases it.
+// gated is a started process group whose program waits until recue releases it.
 type gated struct {
 	cmd    *exec.Cmd
 	path   string
@@ -70,7 +70,7 @@ type gated struct {
 }
 
 // startGated starts a shell in a new process group that waits on a gate pipe, then runs s's program in its
-// place, so the group keeps the shell's ID. If rede dies before it releases the gate, the pipe closes and the
+// place, so the group keeps the shell's ID. If recue dies before it releases the gate, the pipe closes and the
 // shell exits without running the program.
 func startGated(s runSpec) (*gated, error) {
 	path, err := lookPath(s.name, s.env)
@@ -115,8 +115,8 @@ func (g *gated) release() error {
 func (g *gated) kill() { syscall.Kill(-g.pgid, syscall.SIGKILL) }
 
 // runProc runs s in its own process group and returns its standard output and the tail of its standard
-// error. The time limit, a SIGINT or SIGTERM to rede, and the end of the run each kill the whole group, so
-// no child outlives the call while rede lives.
+// error. The time limit, a SIGINT or SIGTERM to recue, and the end of the run each kill the whole group, so
+// no child outlives the call while recue lives.
 func runProc(s runSpec) ([]byte, string, error) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

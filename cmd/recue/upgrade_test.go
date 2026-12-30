@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 func TestRetrySessionStoreUpgrade(t *testing.T) {
@@ -92,7 +92,7 @@ func TestSavedAllStartsOneWatcherAfterUpgrade(t *testing.T) {
 	for range 2 {
 		cmd := exec.Command(exe, "hook", "claude")
 		cmd.Dir = l.root
-		cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "REDE_TEST_ROLE=rede", "REDE_RESCAN=200ms")
+		cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue", "RECUE_RESCAN=200ms")
 		cmd.Stdin = bytes.NewReader(payload)
 		cmd.Stderr = os.Stderr
 		must(t, cmd.Start())

@@ -50,7 +50,7 @@ type editPart struct {
 	ReplaceAll bool    `json:"replace_all"`
 }
 
-// apply returns text after one successful write, and false when rede cannot rebuild it: a call without the
+// apply returns text after one successful write, and false when recue cannot rebuild it: a call without the
 // text it writes, an edit with no known text before it, or one whose old text is not there.
 func apply(name string, text *string, in editInput) (*string, bool) {
 	if name == "Write" {

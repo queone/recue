@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
-	"github.com/queone/rede/internal/notes"
+	"github.com/queone/recue/internal/embed"
+	"github.com/queone/recue/internal/notes"
 )
 
-// TestMain runs this test binary as a fake claude when started as claude, and as rede when REDE_TEST_ROLE
-// is rede.
+// TestMain runs this test binary as a fake claude when started as claude, and as recue when RECUE_TEST_ROLE
+// is recue.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "claude" {
 		os.Exit(fakeClaude())
@@ -30,9 +30,9 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "embed" {
 		os.Exit(fakeEmbed())
 	}
-	if os.Getenv("REDE_TEST_ROLE") == "rede" {
-		// Only this test binary reads REDE_TEST_PINS; the shipped rede always uses its release pins.
-		if p := os.Getenv("REDE_TEST_PINS"); p != "" {
+	if os.Getenv("RECUE_TEST_ROLE") == "recue" {
+		// Only this test binary reads RECUE_TEST_PINS; the shipped recue always uses its release pins.
+		if p := os.Getenv("RECUE_TEST_PINS"); p != "" {
 			embed.UseTestPins(p)
 		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -53,7 +53,7 @@ type fakeRecord struct {
 // line holds TEXT.
 var idRef = regexp.MustCompile(`\{\{id:([^}]*)\}\}`)
 
-// fakeClaude records its call in $REDE_FAKE_LOG and answers as $REDE_FAKE_MODE says.
+// fakeClaude records its call in $RECUE_FAKE_LOG and answers as $RECUE_FAKE_MODE says.
 func fakeClaude() int {
 	dir, _ := os.Getwd()
 	entries, _ := os.ReadDir(dir)
@@ -63,7 +63,7 @@ func fakeClaude() int {
 	}
 	input := readAll(os.Stdin)
 	rec, _ := json.Marshal(fakeRecord{Args: os.Args[1:], Dir: dir, Files: files, Env: os.Environ(), Input: input})
-	log := os.Getenv("REDE_FAKE_LOG")
+	log := os.Getenv("RECUE_FAKE_LOG")
 	recordPath := filepath.Join(log, fmt.Sprintf("call-%d.json", time.Now().UnixNano()))
 	if err := os.WriteFile(recordPath+".pending", rec, 0600); err != nil {
 		return 1
@@ -71,12 +71,12 @@ func fakeClaude() int {
 	if err := os.Rename(recordPath+".pending", recordPath); err != nil {
 		return 1
 	}
-	// REDE_FAKE_WRITE=PATH=TEXT writes TEXT to PATH during the call, as a user editing a file meanwhile.
-	if pw := os.Getenv("REDE_FAKE_WRITE"); pw != "" {
+	// RECUE_FAKE_WRITE=PATH=TEXT writes TEXT to PATH during the call, as a user editing a file meanwhile.
+	if pw := os.Getenv("RECUE_FAKE_WRITE"); pw != "" {
 		p, text, _ := strings.Cut(pw, "=")
 		os.WriteFile(p, []byte(text), 0o600)
 	}
-	if os.Getenv("REDE_FAKE_WAIT_GATE") == "1" {
+	if os.Getenv("RECUE_FAKE_WAIT_GATE") == "1" {
 		until := time.Now().Add(8 * time.Second)
 		for time.Now().Before(until) {
 			if _, err := os.Stat(filepath.Join(log, "judge-go")); err == nil {
@@ -85,11 +85,11 @@ func fakeClaude() int {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	cost := os.Getenv("REDE_FAKE_COST")
+	cost := os.Getenv("RECUE_FAKE_COST")
 	if cost == "" {
 		cost = "0.25"
 	}
-	switch os.Getenv("REDE_FAKE_MODE") {
+	switch os.Getenv("RECUE_FAKE_MODE") {
 	case "exit":
 		fmt.Fprintln(os.Stderr, "broke")
 		return 4
@@ -106,9 +106,9 @@ func fakeClaude() int {
 		time.Sleep(300 * time.Second)
 		return 0
 	}
-	answer := os.Getenv("REDE_FAKE_ANSWER")
-	// REDE_FAKE_ANSWER_IF limits the answer to inputs that hold its text.
-	if needle := os.Getenv("REDE_FAKE_ANSWER_IF"); needle != "" && !strings.Contains(input, needle) {
+	answer := os.Getenv("RECUE_FAKE_ANSWER")
+	// RECUE_FAKE_ANSWER_IF limits the answer to inputs that hold its text.
+	if needle := os.Getenv("RECUE_FAKE_ANSWER_IF"); needle != "" && !strings.Contains(input, needle) {
 		answer = ""
 	}
 	if answer == "" {
@@ -129,7 +129,7 @@ func fakeClaude() int {
 	})
 	out := `{"type":"result","subtype":"success","is_error":false,"session_id":"fake-session",` +
 		`"total_cost_usd":` + cost + `,"modelUsage":{"claude-opus-5-5":{}},"result":"",`
-	if os.Getenv("REDE_FAKE_MODE") == "prose" {
+	if os.Getenv("RECUE_FAKE_MODE") == "prose" {
 		fmt.Println(out + `"structured_output":null}`)
 		return 0
 	}
@@ -184,13 +184,13 @@ func newWorld(t *testing.T) *world {
 	must(t, os.Symlink(exe, filepath.Join(bin, "claude")))
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !slices.Contains(supervisorVars, k) && !strings.HasPrefix(k, "REDE_") && !strings.HasPrefix(k, "GIT_") &&
+		if !slices.Contains(supervisorVars, k) && !strings.HasPrefix(k, "RECUE_") && !strings.HasPrefix(k, "GIT_") &&
 			k != "PATH" {
 			w.env = append(w.env, kv)
 		}
 	}
-	w.env = append(w.env, "PATH="+bin+":"+os.Getenv("PATH"), "REDE_ROOT="+w.root, "REDE_STATE="+w.state,
-		"REDE_FAKE_LOG="+w.fakeLog, "NO_COLOR=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+	w.env = append(w.env, "PATH="+bin+":"+os.Getenv("PATH"), "RECUE_ROOT="+w.root, "RECUE_STATE="+w.state,
+		"RECUE_FAKE_LOG="+w.fakeLog, "NO_COLOR=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t",
 		"GIT_COMMITTER_EMAIL=t@example.invalid")
 	buildRoot(t, w, w.root)
@@ -318,14 +318,14 @@ func buildRoot(t *testing.T, w *world, root string) {
 	write(t, filepath.Join(root, "broken", "AGENTS.md"), "`gavel` v1.3.0 owns BROKEN-MARK\n")
 }
 
-// redeIn runs this binary as rede in dir, with extra variables, and returns stdout, stderr and the exit code.
-func (w *world) redeIn(dir string, extra []string, args ...string) (string, string, int) {
+// recueIn runs this binary as recue in dir, with extra variables, and returns stdout, stderr and the exit code.
+func (w *world) recueIn(dir string, extra []string, args ...string) (string, string, int) {
 	w.t.Helper()
 	exe, err := os.Executable()
 	must(w.t, err)
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(append([]string{}, w.env...), extra...), "REDE_TEST_ROLE=rede")
+	cmd.Env = append(append(append([]string{}, w.env...), extra...), "RECUE_TEST_ROLE=recue")
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err = cmd.Run()
@@ -338,12 +338,12 @@ func (w *world) redeIn(dir string, extra []string, args ...string) (string, stri
 	return out.String(), errb.String(), code
 }
 
-// ok runs rede in the root and fails the test unless it exits 0.
+// ok runs recue in the root and fails the test unless it exits 0.
 func (w *world) ok(extra []string, args ...string) string {
 	w.t.Helper()
-	out, errs, code := w.redeIn(w.root, extra, args...)
+	out, errs, code := w.recueIn(w.root, extra, args...)
 	if code != 0 {
-		w.t.Fatalf("rede %v: exit %d\nstdout: %s\nstderr: %s", args, code, out, errs)
+		w.t.Fatalf("recue %v: exit %d\nstdout: %s\nstderr: %s", args, code, out, errs)
 	}
 	return out
 }
@@ -443,15 +443,15 @@ func waitFile(t *testing.T, p string) {
 }
 
 // gone waits up to five seconds for pid to end.
-// AT1, AT4: the retired release commands are unknown, rede close takes only watcher IDs, the state an older
-// rede left stays as it was, and the release-notes package is gone.
+// AT1, AT4: the retired release commands are unknown, recue close takes only watcher IDs, the state an older
+// recue left stays as it was, and the release-notes package is gone.
 func TestRemovedCommandsAreUnknownAndOldStateIsKept(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	for _, args := range [][]string{{"start"}, {"send"}, {"wait"}, {"answer"}, {"list"}, {"stop"}, {"serve"},
 		{"event", "gavel", "v1.0.0"}, {"notes"}, {"notes", "-a"}} {
-		_, errs, code := w.redeIn(w.root, nil, args...)
-		if code != 2 || !strings.Contains(errs, fmt.Sprintf("rede: unknown command %q; see: rede help", args[0])) {
+		_, errs, code := w.recueIn(w.root, nil, args...)
+		if code != 2 || !strings.Contains(errs, fmt.Sprintf("recue: unknown command %q; see: recue help", args[0])) {
 			t.Errorf("%v: %d %q", args, code, errs)
 		}
 	}
@@ -463,7 +463,7 @@ func TestRemovedCommandsAreUnknownAndOldStateIsKept(t *testing.T) {
 	for p, s := range legacy {
 		write(t, filepath.Join(w.state, p), s)
 	}
-	if _, errs, code := w.redeIn(w.root, nil, "close", id, "useful", "x"); code != 2 ||
+	if _, errs, code := w.recueIn(w.root, nil, "close", id, "useful", "x"); code != 2 ||
 		!strings.Contains(errs, "begins with W-") {
 		t.Errorf("close of a release note: %d %q", code, errs)
 	}
@@ -478,11 +478,11 @@ func TestRemovedCommandsAreUnknownAndOldStateIsKept(t *testing.T) {
 	}
 }
 
-// AT2: rede log counts an old release call with the judge's calls, and prints no event, note or close count.
+// AT2: recue log counts an old release call with the judge's calls, and prints no event, note or close count.
 func TestLogSumsOldAndNewCallsAndSpend(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	// An older rede's release call, with the release notes' own lines, written as that rede wrote them.
+	// A release call from before v0.11.0, with the release notes' own lines, written as that release wrote them.
 	write(t, filepath.Join(w.state, "log.jsonl"), strings.Join([]string{
 		`{"time":"2026-12-01T10:00:00Z","kind":"call start","call":"r1","root":"0123456789abcdef","event":"gavel@v1.4.0","model":"opus","input_bytes":1200}`,
 		`{"time":"2026-12-01T10:00:09Z","kind":"call end","call":"r1","root":"0123456789abcdef","event":"gavel@v1.4.0","model":"claude-opus-5-5","session":"s","input_bytes":1200,"seconds":9,"cost_usd":0.5}`,
@@ -504,12 +504,12 @@ func TestLogSumsOldAndNewCallsAndSpend(t *testing.T) {
 	out := w.ok(nil, "log")
 	want := "calls           3 (0 of unknown cost)\ncalls refused   1\nspend           $0.79\n"
 	if !strings.HasPrefix(out, want) {
-		t.Errorf("rede log printed\n%s\nwant it to start with\n%s", out, want)
+		t.Errorf("recue log printed\n%s\nwant it to start with\n%s", out, want)
 	}
 	for line := range strings.SplitSeq(out, "\n") {
 		for _, word := range []string{"events", "notes", "closed"} {
 			if strings.HasPrefix(line, word) {
-				t.Errorf("rede log prints %q", line)
+				t.Errorf("recue log prints %q", line)
 			}
 		}
 	}
@@ -521,31 +521,31 @@ func TestHelpAndVersion(t *testing.T) {
 	plain := renderHelp(false)
 	for _, flag := range []string{"help", "-h", "-?", "--help"} {
 		if out := w.ok(nil, flag); out != plain {
-			t.Errorf("rede %s printed other help", flag)
+			t.Errorf("recue %s printed other help", flag)
 		}
 	}
 	for _, flag := range []string{"version", "-v", "--version"} {
-		if out := w.ok(nil, flag); out != "rede v"+programVersion+"\n" {
-			t.Errorf("rede %s printed %q", flag, out)
+		if out := w.ok(nil, flag); out != "recue v"+programVersion+"\n" {
+			t.Errorf("recue %s printed %q", flag, out)
 		}
 	}
 	lines := strings.Split(plain, "\n")
-	if lines[0] != "rede v"+programVersion || lines[2] != "github.com/queone/rede" || lines[3] != "" {
+	if lines[0] != "recue v"+programVersion || lines[2] != "github.com/queone/recue" || lines[3] != "" {
 		t.Errorf("help title lines %q", lines[:4])
 	}
-	if !strings.Contains(renderHelp(true), "\033[1;38;5;231mrede\033[0m v") {
+	if !strings.Contains(renderHelp(true), "\033[1;38;5;231mrecue\033[0m v") {
 		t.Error("colored help lacks the bold name")
 	}
 	// The help names each command, flag and section, written out here apart from the renderer.
 	for _, want := range []string{"\nUsage\n", "\nCommands\n", "\nOptions\n", "\nExamples\n",
 		"\n  close W-ID useful|wrong|late REASON\n", "\n  log\n", "\n  help\n", "\n  version\n",
-		"  -v, --version ", "  -h, -?, --help ", "Change no files.", "REDE_ROOT", "REDE_STATE"} {
+		"  -v, --version ", "  -h, -?, --help ", "Change no files.", "RECUE_ROOT", "RECUE_STATE"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("help lacks %q", want)
 		}
 	}
 	// AT1: help names neither retired command.
-	for _, gone := range []string{"rede event", "rede notes", "-a, --all", "REDE_SESSION"} {
+	for _, gone := range []string{"recue event", "recue notes", "-a, --all", "RECUE_SESSION"} {
 		if strings.Contains(plain, gone) {
 			t.Errorf("help still names %q", gone)
 		}
@@ -570,11 +570,11 @@ func TestHelpAndVersion(t *testing.T) {
 	if !ok || !ok2 || blockRest != plainRest {
 		t.Errorf("README Usage block differs from plain help")
 	}
-	if !regexp.MustCompile(`^rede v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(blockVersion) {
-		t.Errorf("README Usage block starts with %q, not a rede version line", blockVersion)
+	if !regexp.MustCompile(`^recue v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(blockVersion) {
+		t.Errorf("README Usage block starts with %q, not a recue version line", blockVersion)
 	}
 	for _, args := range [][]string{{"bogus"}, {"close", "W-1"}, {"log", "-x"}} {
-		if _, errs, code := w.redeIn(w.root, nil, args...); code != 2 || !strings.Contains(errs, "rede help") {
+		if _, errs, code := w.recueIn(w.root, nil, args...); code != 2 || !strings.Contains(errs, "recue help") {
 			t.Errorf("%v: %d %q", args, code, errs)
 		}
 	}

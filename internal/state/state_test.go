@@ -6,20 +6,20 @@ import (
 	"testing"
 )
 
-//gavel:serial sets REDE_STATE, XDG_STATE_HOME and HOME
-func TestDirFollowsReDeStateThenXDGThenHome(t *testing.T) {
-	t.Setenv("REDE_STATE", "/s/rede")
+//gavel:serial sets RECUE_STATE, XDG_STATE_HOME and HOME
+func TestDirFollowsRecueStateThenXDGThenHome(t *testing.T) {
+	t.Setenv("RECUE_STATE", "/s/recue")
 	t.Setenv("XDG_STATE_HOME", "/x")
 	t.Setenv("HOME", "/h")
-	if d, _ := Dir(); d != "/s/rede" {
-		t.Errorf("REDE_STATE: %s", d)
+	if d, _ := Dir(); d != "/s/recue" {
+		t.Errorf("RECUE_STATE: %s", d)
 	}
-	t.Setenv("REDE_STATE", "")
-	if d, _ := Dir(); d != "/x/rede" {
+	t.Setenv("RECUE_STATE", "")
+	if d, _ := Dir(); d != "/x/recue" {
 		t.Errorf("XDG_STATE_HOME: %s", d)
 	}
 	t.Setenv("XDG_STATE_HOME", "")
-	if d, _ := Dir(); d != "/h/.local/state/rede" {
+	if d, _ := Dir(); d != "/h/.local/state/recue" {
 		t.Errorf("HOME: %s", d)
 	}
 }

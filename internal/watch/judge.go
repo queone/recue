@@ -9,7 +9,7 @@ import (
 )
 
 // JudgePrompt tells the judge what to do with an AC and the earlier goals sent with it.
-const JudgePrompt = `You are rede's judge. You get one AC, a written plan for a change that a user is about to approve, and a
+const JudgePrompt = `You are recue's judge. You get one AC, a written plan for a change that a user is about to approve, and a
 few goals the user stated earlier in other sessions or plans, each with an ID such as G2. Decide whether the AC
 promises more or less than one of those goals, in a way the user would want to hear before approving it.
 

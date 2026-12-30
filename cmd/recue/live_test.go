@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 type liveWorld struct {
@@ -30,7 +30,7 @@ type liveWorld struct {
 	service *exec.Cmd
 }
 
-// startLive starts the service with session a running in the root. REDE_RESCAN is 2s unless an option sets it.
+// startLive starts the service with session a running in the root. RECUE_RESCAN is 2s unless an option sets it.
 func startLive(t *testing.T, options ...string) *liveWorld {
 	t.Helper()
 	l := newLive(t)
@@ -43,7 +43,7 @@ func newLive(t *testing.T) *liveWorld {
 	t.Helper()
 	w := newWatchWorld(t, ".", "alpha")
 	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
-	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), locks: map[string]*os.File{}, paths: map[string]string{}}
+	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("recue-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), locks: map[string]*os.File{}, paths: map[string]string{}}
 	write(t, filepath.Join(w.root, "plan.md"), "- IE1: @s98 keep manifest\n")
 	write(t, filepath.Join(w.root, "alpha", "plan.md"), "- IE1: @s99 same-repo decoy\n")
 	for _, d := range []string{filepath.Join(l.codex, "sessions", time.Now().Format("2006/01/02")), filepath.Join(l.codex, "thread-writer-locks"), filepath.Join(l.claude, "projects"), filepath.Join(l.claude, "sessions")} {
@@ -91,8 +91,8 @@ func (l *liveWorld) start(options ...string) {
 	exe, e := os.Executable()
 	must(l.t, e)
 	cmd := exec.Command(exe, "watch-service")
-	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "REDE_RESCAN=2s")
-	cmd.Env = append(append(cmd.Env, options...), "REDE_TEST_ROLE=rede")
+	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_RESCAN=2s")
+	cmd.Env = append(append(cmd.Env, options...), "RECUE_TEST_ROLE=recue")
 	cmd.Dir = l.root
 	must(l.t, cmd.Start())
 	l.service = cmd
@@ -195,16 +195,16 @@ func (l *liveWorld) plan(turn string) {
 	l.send("a", turn, "Stop", "")
 }
 
-const conflict = `REDE_FAKE_ANSWER={"finding":{"decision":"Approve this export","goal":"G1","ac_quote":"omit manifest","goal_quote":"keep manifest","gap":"the manifest would be absent","question":"Is the manifest still required?"}}`
+const conflict = `RECUE_FAKE_ANSWER={"finding":{"decision":"Approve this export","goal":"G1","ac_quote":"omit manifest","goal_quote":"keep manifest","gap":"the manifest would be absent","question":"Is the manifest still required?"}}`
 
-// turns gives the turn receipts as rede log lists them.
+// turns gives the turn receipts as recue log lists them.
 func (l *liveWorld) turns() string {
 	var b bytes.Buffer
 	_ = pilot{root: l.root, state: l.state, disk: l.disk}.listTurns(&b)
 	return b.String()
 }
 
-// hook runs rede hook client with payload on its input and gives its output.
+// hook runs recue hook client with payload on its input and gives its output.
 func (l *liveWorld) hook(client string, h watch.Hook) string {
 	l.t.Helper()
 	exe, err := os.Executable()
@@ -213,7 +213,7 @@ func (l *liveWorld) hook(client string, h watch.Hook) string {
 	must(l.t, err)
 	cmd := exec.Command(exe, "hook", client)
 	cmd.Dir = l.root
-	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "REDE_TEST_ROLE=rede")
+	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue")
 	cmd.Stdin = bytes.NewReader(payload)
 	out, err := cmd.Output()
 	must(l.t, err)
@@ -307,7 +307,7 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 	if again := l.prompt("three"); again != "" {
 		t.Fatal("note delivered twice")
 	}
-	// rede close still closes a watcher finding.
+	// recue close still closes a watcher finding.
 	l.okW(nil, "close", id, "useful", "already settled")
 	if _, errs, code := l.run(nil, "close", id, "wrong", "again"); code != 1 || !strings.Contains(errs, "already has a verdict") {
 		t.Fatalf("a second close: %d %q", code, errs)
@@ -335,7 +335,7 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 				opts = []string{strings.Replace(conflict, "omit manifest", "unknown quote", 1)}
 			}
 			if mode == "late" || mode == "revoke" {
-				opts = []string{conflict, "REDE_FAKE_WAIT_GATE=1"}
+				opts = []string{conflict, "RECUE_FAKE_WAIT_GATE=1"}
 			}
 			l := startLive(t, opts...)
 			l.plan("one")
@@ -376,7 +376,7 @@ func TestLiveClaimsAndBusyLock(t *testing.T) {
 	lock, e := store.LockEvent(time.Now())
 	must(t, e)
 	l.plan("one")
-	until(t, func() bool { return strings.Contains(l.turns(), "another rede judge call") })
+	until(t, func() bool { return strings.Contains(l.turns(), "another recue judge call") })
 	lock.Release()
 	l.plan("two")
 	until(t, func() bool { return l.countLog(notes.KindCallEnd) == 1 })
@@ -404,7 +404,7 @@ func TestLiveServiceLifetime(t *testing.T) {
 
 func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 	t.Parallel()
-	l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
+	l := startLive(t, conflict, "RECUE_FAKE_WAIT_GATE=1")
 	l.writeLog(dailyCalls-1, time.Now())
 	l.plan("shared")
 	until(t, func() bool { return len(l.calls()) == 1 })
@@ -510,7 +510,7 @@ func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 	for _, loss := range []string{"truncated", "incomplete", "scope"} {
 		t.Run(loss, func(t *testing.T) {
 			t.Parallel()
-			l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
+			l := startLive(t, conflict, "RECUE_FAKE_WAIT_GATE=1")
 			l.plan("one")
 			until(t, func() bool { return len(l.calls()) == 1 })
 			switch loss {
@@ -553,7 +553,7 @@ func TestStopRefreshRedactsInvalidTranscript(t *testing.T) {
 }
 func TestDeliverNamesTheFailedStep(t *testing.T) {
 	t.Parallel()
-	dir, e := os.MkdirTemp("/tmp", "rede-deliver-")
+	dir, e := os.MkdirTemp("/tmp", "recue-deliver-")
 	must(t, e)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	cases := []struct {
@@ -695,7 +695,7 @@ func refusingService(t *testing.T, socket string, answer byte) chan int {
 // when the service says its own pause failed, and says when its pause fails too.
 func TestHookRefusalWarnsOnce(t *testing.T) {
 	t.Parallel()
-	dir, e := os.MkdirTemp("/tmp", "rede-refuse-")
+	dir, e := os.MkdirTemp("/tmp", "recue-refuse-")
 	must(t, e)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	blocked := filepath.Join(dir, "file")
@@ -705,8 +705,8 @@ func TestHookRefusalWarnsOnce(t *testing.T) {
 		store     string
 		want, gap string
 	}{
-		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see rede watch", ""},
-		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see rede watch", "could not record"},
+		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see recue watch", ""},
+		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see recue watch", "could not record"},
 		{replyRefusedUnpaused, filepath.Join(blocked, "store"), "and could not pause observation", ""},
 	} {
 		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", i))

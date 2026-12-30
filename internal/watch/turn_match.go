@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 var workID = regexp.MustCompile(`(?i)\b(AC|IE)[0-9]+\b`)

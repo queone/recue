@@ -1,27 +1,37 @@
-# rede
+# recue
 
-`rede` watches interactive Claude Code and Codex sessions in any folder. When an agent in an opted-in folder
-stops on a question or an approval, `rede` looks for an earlier goal, in another session or a `plan.md`
+`recue` cues a session again with what other sessions learned. CUE stands for
+Contextual Understanding Engine.
+
+`recue` watches interactive Claude Code and Codex sessions in any folder. When an agent in an opted-in folder
+stops on a question or an approval, `recue` looks for an earlier goal, in another session or a `plan.md`
 idea, that could change that choice. A cited finding reaches the agent at your next prompt.
 
-`rede` only reads the repositories. It writes nothing but its own index, findings and log, in its state
+`recue` only reads the repositories. It writes nothing but its own index, findings and log, in its state
 folder.
 
-`rede` is being redesigned as one session watcher that needs no hooks. See `## Product Direction` in
+`recue` is being redesigned as one session watcher that needs no hooks. See `## Product Direction` in
 `arch.md`.
 
 ## Why
 
 Work in one session can bear on a choice in another, but the agent in a session rarely looks outside it.
-`rede` looks for it: a finding names the earlier goal and quotes the words that show it. A finding is
+`recue` looks for it: a finding names the earlier goal and quotes the words that show it. A finding is
 advice. The agent checks its evidence, and asks the Director before it acts on it.
 
 ## Start
 
-Install or upgrade rede and register its watcher with Claude Code and Codex on your PATH:
+This tool was named `rede` through v0.14.0. To move from it, do this first, with every Claude and Codex
+session closed: stop the `rede watch-service`; move `~/.local/state/rede` and `~/.local/share/rede` to the
+same paths named `recue`; change the store segment's leading `rede-seg1` to `recue-seg1`; in every Claude
+transcript and Codex rollout, keeping a copy, replace `[rede private-origin]` with `[recue private-origin]`
+and `rede question` with `recue question`; and remove each `rede hook` entry from the Claude settings and
+the Codex hooks file.
+
+Install or upgrade recue and register its watcher with Claude Code and Codex on your PATH:
 
 ```sh
-go run github.com/queone/rede/cmd/rede@latest install
+go run github.com/queone/recue/cmd/recue@latest install
 ```
 
 Choose `all` to watch interactive sessions anywhere, including work outside Git. Eligible earlier
@@ -33,60 +43,60 @@ If you already selected `all`, the upgraded binary uses it on first run, includi
 prompt hook. The upgrade stops the old watcher and keeps its state. Older binaries cannot read
 the upgraded store. For a new hook installation, restart the clients and review hook trust.
 
-Run `rede install` again after adding a client or changing scope. For the binary alone,
-use `go install github.com/queone/rede/cmd/rede@latest`. See the v0.1 upgrade instructions
+Run `recue install` again after adding a client or changing scope. For the binary alone,
+use `go install github.com/queone/recue/cmd/recue@latest`. See the v0.1 upgrade instructions
 below if the old host is still running.
 
 Embeddings run on the Mac's GPU with a pinned `llama.cpp` library and a pinned copy of
 the `bge-small-en-v1.5` model; no Python is needed. On Apple Silicon, the installer shows
 the two downloads, about 54 MB in all, and asks once. Press Enter to skip them. Run
-`rede doc` to check the library, the model and one offline embedding. It exits nonzero
+`recue doc` to check the library, the model and one offline embedding. It exits nonzero
 when a check fails.
 
 The judge calls Claude Code, which must be installed and signed in, with `claude` on `PATH`.
-`rede log` shows calls, refusals and spend.
+`recue log` shows calls, refusals and spend.
 
 ### Try the session watcher's backtest
 
-This prototype checks whether `rede` can find, for a past AC, the earlier goal it should have been held to.
+This prototype checks whether `recue` can find, for a past AC, the earlier goal it should have been held to.
 The search runs on the Mac with a small local model; only `--judge` calls Claude.
 
-Use `rede install` for the embedding setup.
+Use `recue install` for the embedding setup.
 
-For individual scope only, list the folders under the root whose session work and `plan.md` ideas `rede` may use, `.` for the root
+For individual scope only, list the folders under the root whose session work and `plan.md` ideas `recue` may use, `.` for the root
 itself, in `watch-scope.json` in the state folder:
 
 ```sh
-echo '{"sources": [".", "web", "api"]}' > ~/.local/state/rede/watch-scope.json
+echo '{"sources": [".", "web", "api"]}' > ~/.local/state/recue/watch-scope.json
 ```
 
 Then replay past ACs. Each run reads the transcripts and plans again and embeds them on the Mac, so it
 takes a while; it prints how many chunks it embedded and how long it took:
 
 ```sh
-rede backtest
-rede backtest --cases held-out.json --judge --max-calls 10
+recue backtest
+recue backtest --cases held-out.json --judge --max-calls 10
 ```
 
 `arch.md` describes the cases file.
 
 ### Live pilot
 
-Run `rede opt-in .` in the Git work tree where you want Claude Code and Codex to show
+Run `recue opt-in .` in the Git work tree where you want Claude Code and Codex to show
 findings. New sessions there inherit the setting. Work as usual. After an agent finishes
 a turn, the watcher searches other sessions for evidence that could change the next
 action. Only questions and approval stops in opted-in folders can reach the judge. The shared cap is 30 calls per local day. At your next prompt, the agent shows a ready cited finding marked
-`[rede private-origin]` and asks you before acting. A finding that misses that prompt
-counts as late. Run `rede log` to check readiness, delivery and late findings.
+`[recue private-origin]` and asks you before acting. A finding that misses that prompt
+counts as late. Run `recue log` to check readiness, delivery and late findings.
 
-Use `rede opt-out .` to return to local matching. In a private terminal, `rede watch`
+Use `recue opt-out .` to return to local matching. In a private terminal, `recue watch`
 shows source excerpts matched locally for folders outside the opt-in. Record feedback with
-`rede close W-ID useful|wrong|late REASON`.
+`recue close W-ID useful|wrong|late REASON`.
 
 The watcher finds each running session and reads its transcript as it is written. Of the
 five watcher events the installer registers in each client's user hooks, it uses only the
 prompt, to collect a ready note. To remove them,
-delete only the command entries that invoke `rede hook claude` or `rede hook codex` from
+delete only the command entries that invoke `recue hook claude` or `recue hook codex` from
 the files named by the installer. Keep other hooks in the same event. The private live store
 retains current plan ideas and 30 days of messages and versions within 256 MiB.
 After a week, review timely useful notices, late or wrong notices, skips and misses.
@@ -100,20 +110,20 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 ### Usage
 
 ```text
-rede v0.1.1
+recue v0.15.0
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
-github.com/queone/rede
+github.com/queone/recue
 
 Usage
-  rede COMMAND [OPTIONS] [ARGUMENTS]
+  recue COMMAND [OPTIONS] [ARGUMENTS]
 
 Commands
   install
     Register watcher hooks and select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
-    Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
-    For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
-    Remove only rede hook commands from the user settings named during setup.
+    Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
+    For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
+    Remove only recue hook commands from the user settings named during setup.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
@@ -166,21 +176,21 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  REDE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
-  REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
-                             ~/.local/state/rede).
-  REDE_MATCH_MIN             The score threshold (default 0.80).
-  REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
+  RECUE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
+  RECUE_STATE                 The state folder (default $XDG_STATE_HOME/recue, else
+                             ~/.local/state/recue).
+  RECUE_MATCH_MIN             The score threshold (default 0.80).
+  RECUE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 
 Examples
-  rede close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
-  rede log
-  rede backtest
-  rede backtest --cases held-out.json --judge --max-calls 10
+  recue close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
+  recue log
+  recue backtest
+  recue backtest --cases held-out.json --judge --max-calls 10
 ```
 
 A session in a sandbox that cannot write the state folder, such as Codex's, needs approval to run
-`rede close` outside the sandbox.
+`recue close` outside the sandbox.
 
 ## Governance
 

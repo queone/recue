@@ -59,7 +59,7 @@ func Serve(in io.Reader, out io.Writer) error {
 
 func serve(enc *json.Encoder, p Pins, data string, texts []string) error {
 	if err := p.present(data); err != nil {
-		return fmt.Errorf("%w; run rede doc", err)
+		return fmt.Errorf("%w; run recue doc", err)
 	}
 	m, err := openModel(p, data)
 	if err != nil {
@@ -133,7 +133,7 @@ type loaded struct {
 func openModel(p Pins, data string) (*loaded, error) {
 	a, err := loadAPI(p.LibraryPath(data))
 	if err != nil {
-		return nil, fmt.Errorf("load %s: %w; run rede doc", p.LibraryPath(data), err)
+		return nil, fmt.Errorf("load %s: %w; run recue doc", p.LibraryPath(data), err)
 	}
 	a.logSet(logCallback(), 0)
 	// The libraries link their backends, so the registry is already full and nothing is searched.
@@ -149,7 +149,7 @@ func openModel(p Pins, data string) (*loaded, error) {
 		}
 	}
 	if metal == 0 || !a.supportsGPU() {
-		return nil, errors.New("no Metal device is available; rede needs an Apple Silicon GPU")
+		return nil, errors.New("no Metal device is available; recue needs an Apple Silicon GPU")
 	}
 	devs, unpin := pinDevices([]uintptr{metal, 0})
 	m.model = a.modelLoad(p.ModelPath(data), setModel(a.modelDefaultParams(), devs))
@@ -158,7 +158,7 @@ func openModel(p Pins, data string) (*loaded, error) {
 	log := loadLog.String()
 	loadLog.Unlock()
 	if m.model == 0 {
-		return nil, fmt.Errorf("load %s failed; run rede doc", p.ModelPath(data))
+		return nil, fmt.Errorf("load %s failed; run recue doc", p.ModelPath(data))
 	}
 	if !allOffloaded(log) {
 		return nil, errors.New("llama.cpp did not report N/N layers offloaded to Metal when loading the model")

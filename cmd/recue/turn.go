@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/queone/rede/internal/embed"
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/embed"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.LiveData, scope watch.Scope, emb embed.Embedder) error {

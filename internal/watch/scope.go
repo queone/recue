@@ -1,4 +1,4 @@
-// Package watch builds compass, rede's in-memory index of the user's direction, from one run's inputs, and
+// Package watch builds compass, recue's in-memory index of the user's direction, from one run's inputs, and
 // replays past ACs from the same inputs against it to show whether the right earlier goal reaches the judge.
 package watch
 
@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// ScopeFile is the file in the state folder that lists the sources rede may read.
+// ScopeFile is the file in the state folder that lists the sources recue may read.
 const ScopeFile = "watch-scope.json"
 
 // Scope lists, by folder name under the root, the sources whose sessions and plan ideas may enter compass and
@@ -39,7 +39,7 @@ func LoadScope(dir, root string) (Scope, error) {
 	p := filepath.Join(dir, ScopeFile)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Scope{}, fmt.Errorf("%w: write %s with the folders under the root whose sessions rede may read, "+
+		return Scope{}, fmt.Errorf("%w: write %s with the folders under the root whose sessions recue may read, "+
 			`such as {"sources": [".", "myrepo"]}`, ErrNoScope, p)
 	}
 	if err != nil {

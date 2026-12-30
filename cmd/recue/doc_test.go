@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/queone/rede/internal/embed"
+	"github.com/queone/recue/internal/embed"
 )
 
 func sha(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -25,21 +25,21 @@ func sha(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:
 // docFixture is a home folder with stand-in clients, a local server that plays GitHub and Hugging Face,
 // pins that match what it serves, and the fake embedder.
 type docFixture struct {
-	home, bin, rede, pins string
-	requests              *atomic.Int32
-	fail                  *atomic.Bool
-	p                     embed.Pins
+	home, bin, recue, pins string
+	requests               *atomic.Int32
+	fail                   *atomic.Bool
+	p                      embed.Pins
 }
 
 func newDocFixture(t *testing.T) docFixture {
 	t.Helper()
 	home := t.TempDir()
 	f := docFixture{home: home, bin: filepath.Join(home, "bin"), requests: &atomic.Int32{}, fail: &atomic.Bool{}}
-	f.rede = filepath.Join(f.bin, "rede")
+	f.recue = filepath.Join(f.bin, "recue")
 	exe, err := os.Executable()
 	must(t, err)
 	must(t, os.MkdirAll(f.bin, 0700))
-	must(t, os.Symlink(exe, f.rede))
+	must(t, os.Symlink(exe, f.recue))
 	must(t, os.Symlink(exe, filepath.Join(f.bin, "embed")))
 	for _, name := range []string{"claude", "codex"} {
 		must(t, os.Symlink("/usr/bin/true", filepath.Join(f.bin, name)))
@@ -85,10 +85,10 @@ func newDocFixture(t *testing.T) docFixture {
 
 func (f docFixture) run(t *testing.T, command, input string, success bool, extra ...string) string {
 	t.Helper()
-	cmd := exec.Command(f.rede, command)
+	cmd := exec.Command(f.recue, command)
 	cmd.Dir = f.home
-	cmd.Env = append([]string{"HOME=" + f.home, "PATH=" + f.bin, "REDE_TEST_ROLE=rede", "REDE_TEST_PINS=" + f.pins,
-		"REDE_TEST_EMBED=" + filepath.Join(f.bin, "embed")}, extra...)
+	cmd.Env = append([]string{"HOME=" + f.home, "PATH=" + f.bin, "RECUE_TEST_ROLE=recue", "RECUE_TEST_PINS=" + f.pins,
+		"RECUE_TEST_EMBED=" + filepath.Join(f.bin, "embed")}, extra...)
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	if (err == nil) != success {
@@ -149,7 +149,7 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 		f := newDocFixture(t)
 		f.fail.Store(true)
 		hasStrings(t, f.run(t, "install", "\ny\n", false), "hooks registered", "Local model unavailable")
-		if _, err := os.Stat(filepath.Join(f.home, ".local/share/rede/llama-b1")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(f.home, ".local/share/recue/llama-b1")); !os.IsNotExist(err) {
 			t.Fatal("a failed setup published a folder:", err)
 		}
 		f.fail.Store(false)
@@ -158,14 +158,14 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 	t.Run("doc names each failure and its fix", func(t *testing.T) {
 		f := newDocFixture(t)
 		out := f.run(t, "doc", "", false)
-		hasStrings(t, out, "llama-b1 is missing; run rede install", "model-r1 is missing; run rede install",
+		hasStrings(t, out, "llama-b1 is missing; run recue install", "model-r1 is missing; run recue install",
 			"requires the library and model")
 		f.run(t, "install", "\ny\n", true)
-		hasStrings(t, f.run(t, "doc", "", false, "REDE_FAKE_EMBED=nometal"), "did not run on Metal")
-		hasStrings(t, f.run(t, "doc", "", false, "REDE_FAKE_EMBED=zero"), "invalid vector")
-		model := filepath.Join(f.home, ".local/share/rede/model-r1")
+		hasStrings(t, f.run(t, "doc", "", false, "RECUE_FAKE_EMBED=nometal"), "did not run on Metal")
+		hasStrings(t, f.run(t, "doc", "", false, "RECUE_FAKE_EMBED=zero"), "invalid vector")
+		model := filepath.Join(f.home, ".local/share/recue/model-r1")
 		write(t, filepath.Join(model, "model.gguf"), "model weightz")
-		hasStrings(t, f.run(t, "doc", "", false), "differs from its pinned SHA-256", "remove "+model+" and run rede install")
+		hasStrings(t, f.run(t, "doc", "", false), "differs from its pinned SHA-256", "remove "+model+" and run recue install")
 		// Corrupt files are not replaced without the user; after removal, install repairs them.
 		out = f.run(t, "install", "\ny\n", true)
 		hasStrings(t, out, "remove "+model, "Local model unavailable")
@@ -176,13 +176,13 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 	})
 	t.Run("unreadable pins name no folder to remove", func(t *testing.T) {
 		f := newDocFixture(t)
-		out := f.run(t, "doc", "", false, "REDE_TEST_PINS="+filepath.Join(f.home, "gone.json"))
+		out := f.run(t, "doc", "", false, "RECUE_TEST_PINS="+filepath.Join(f.home, "gone.json"))
 		hasStrings(t, out, "read test pins")
 		lacks(t, out, "remove ")
 	})
 	t.Run("profile error", func(t *testing.T) {
 		f := newDocFixture(t)
-		write(t, filepath.Join(f.home, ".local/share/rede/install.json"), "{")
+		write(t, filepath.Join(f.home, ".local/share/recue/install.json"), "{")
 		hasStrings(t, f.run(t, "doc", "", false), "install profile", "apple silicon")
 	})
 }

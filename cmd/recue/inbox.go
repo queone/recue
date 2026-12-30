@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/queone/rede/internal/notes"
-	"github.com/queone/rede/internal/watch"
+	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/watch"
 )
 
 // Only one small file per recipient is on the prompt path. Work on the vector

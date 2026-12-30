@@ -32,10 +32,10 @@ func script(t *testing.T, body string) string {
 	return p
 }
 
-//gavel:serial sets REDE_TEST_EMBED and library settings
+//gavel:serial sets RECUE_TEST_EMBED and library settings
 func TestChildTimeoutAndCrash(t *testing.T) {
 	t.Run("hang", func(t *testing.T) {
-		t.Setenv("REDE_TEST_EMBED", script(t, "sleep 30\n"))
+		t.Setenv("RECUE_TEST_EMBED", script(t, "sleep 30\n"))
 		start := time.Now()
 		_, _, err := (Proc{Timeout: 200 * time.Millisecond}).Embed([]string{"x"})
 		if err == nil || !strings.Contains(err.Error(), "killed") || time.Since(start) > 5*time.Second {
@@ -43,7 +43,7 @@ func TestChildTimeoutAndCrash(t *testing.T) {
 		}
 	})
 	t.Run("crash", func(t *testing.T) {
-		t.Setenv("REDE_TEST_EMBED", script(t, "echo '{\"model\":\"m\"}'\nkill -SEGV $$\n"))
+		t.Setenv("RECUE_TEST_EMBED", script(t, "echo '{\"model\":\"m\"}'\nkill -SEGV $$\n"))
 		if _, _, err := (Proc{}).Embed([]string{"x"}); err == nil || !strings.Contains(err.Error(), "the embedder failed") {
 			t.Fatalf("crashed child: %v", err)
 		}
@@ -51,7 +51,7 @@ func TestChildTimeoutAndCrash(t *testing.T) {
 	t.Run("environment", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "env")
 		t.Setenv("GGML_METAL_PATH_RESOURCES", "/elsewhere")
-		t.Setenv("REDE_TEST_EMBED", script(t, "env > "+out+"\necho '{\"model\":\"m\"}'\n"))
+		t.Setenv("RECUE_TEST_EMBED", script(t, "env > "+out+"\necho '{\"model\":\"m\"}'\n"))
 		if _, _, err := (Proc{}).Embed(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +81,7 @@ func TestServeEmptyInputGivesInfoAlone(t *testing.T) {
 		t.Fatalf("got %d lines", n)
 	}
 	out.Reset()
-	if err := Serve(strings.NewReader(`{"text":"x"}`+"\n"), &out); err == nil || !strings.Contains(err.Error(), "run rede doc") {
+	if err := Serve(strings.NewReader(`{"text":"x"}`+"\n"), &out); err == nil || !strings.Contains(err.Error(), "run recue doc") {
 		t.Fatalf("missing runtime: %v", err)
 	}
 }
@@ -165,9 +165,9 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-//gavel:serial sets REDE_TEST_PINS
+//gavel:serial sets RECUE_TEST_PINS
 func TestReleasePinsIgnoreTheEnvironment(t *testing.T) {
-	t.Setenv("REDE_TEST_PINS", filepath.Join(t.TempDir(), "pins.json"))
+	t.Setenv("RECUE_TEST_PINS", filepath.Join(t.TempDir(), "pins.json"))
 	if p, err := ActivePins(); err != nil || p.ArchiveURL != Pinned.ArchiveURL || p.ArchiveSHA256 != Pinned.ArchiveSHA256 {
 		t.Fatalf("the environment changed the release pins: %v", err)
 	}

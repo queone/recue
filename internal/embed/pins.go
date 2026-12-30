@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// LibFile is one library file that rede keeps from the llama.cpp archive: Entry is its path in the
+// LibFile is one library file that recue keeps from the llama.cpp archive: Entry is its path in the
 // archive below the archive's folder, Name the name it is kept under.
 type LibFile struct {
 	Entry, Name string
@@ -27,7 +27,7 @@ type Pins struct {
 	ModelSize                                  int64
 }
 
-// Pinned is the runtime this rede release uses: llama.cpp build b13368, whose include/llama.h the
+// Pinned is the runtime this recue release uses: llama.cpp build b13368, whose include/llama.h the
 // structs in llama.go copy, and a Q8 GGUF copy of BAAI/bge-small-en-v1.5.
 var Pinned = Pins{
 	Info: Info{Package: "llama.cpp b13368, cls pooling, windows", Model: "ggml-org/bge-small-en-v1.5-Q8_0-GGUF",
@@ -80,8 +80,8 @@ func ActivePins() (Pins, error) {
 	return p, nil
 }
 
-// DataDir returns rede's local data folder, which holds install.json and the embedding runtime.
-func DataDir(home string) string { return filepath.Join(home, ".local", "share", "rede") }
+// DataDir returns recue's local data folder, which holds install.json and the embedding runtime.
+func DataDir(home string) string { return filepath.Join(home, ".local", "share", "recue") }
 
 // LibraryPath returns the folder that holds the pinned library files.
 func (p Pins) LibraryPath(data string) string { return filepath.Join(data, p.LibraryDir) }

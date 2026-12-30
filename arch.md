@@ -1,21 +1,21 @@
-# rede Architecture
+# recue Architecture
 
 ## Purpose
 
-`rede` watches the user's interactive Claude Code and Codex sessions. When one
+`recue` watches the user's interactive Claude Code and Codex sessions. When one
 session's work bears on a choice another session faces, it puts a note with the facts that show it
 into that session. It is read-only: it never edits a repository, approves an action, answers a prompt,
 or starts a session in a repository.
 
 ## System Summary
 
-Today rede is a hook-based session watcher, described under Behavior. `## Product Direction` replaces
+Today recue is a hook-based session watcher, described under Behavior. `## Product Direction` replaces
 it with one session watcher that needs no hooks.
 
 A changed AC or plan idea, or an agent's question or approval stop, finds earlier goals by local
 embeddings. One read-only Claude call, the judge, decides whether a match bears on the choice. A finding
-reaches the session at its next prompt. `rede close W-ID` records whether a finding was useful, wrong or
-late. `rede log` sums the judge's calls, refusals and spend, and the watcher's counts.
+reaches the session at its next prompt. `recue close W-ID` records whether a finding was useful, wrong or
+late. `recue log` sums the judge's calls, refusals and spend, and the watcher's counts.
 
 ## Current Platform
 
@@ -25,7 +25,7 @@ late. `rede log` sums the judge's calls, refusals and spend, and the watcher's c
 
 ## Major Components
 
-- `cmd/rede`: the CLI, the hooks and watcher service, the backtest, and the judge with its limits.
+- `cmd/recue`: the CLI, the hooks and watcher service, the backtest, and the judge with its limits.
 - `internal/watch`: compass, trail, matching, the judge's prompts and checks, scope, and the live store.
 - `internal/embed`: the local embeddings.
 - `internal/agent`: the read-only Claude call, the session variables it drops, the agent homes, and each
@@ -45,12 +45,15 @@ waits in the live store for the session's next prompt.
 
 - The model gets no tools and no file but its input, so nothing else leaves the Mac and the model acts on
   nothing.
-- A finding is advice: rede checks that its quotes exist word for word, not that the evidence supports
+- A finding is advice: recue checks that its quotes exist word for word, not that the evidence supports
   the gap. The agent that reads it checks that.
 
 ## Product Direction
 
-rede is becoming one session watcher: a single service that reads and keeps every interactive Claude
+The name `recue` holds CUE, Contextual Understanding Engine: it cues a session again with what other
+sessions learned.
+
+recue is becoming one session watcher: a single service that reads and keeps every interactive Claude
 Code and Codex session on the Mac, whatever its folder, and puts a cited note into a session when
 another session's work bears on a choice that session faces. It stays read-only and advisory.
 `plan.md` tracks the work.
@@ -60,7 +63,7 @@ another session's work bears on a choice that session faces. It stays read-only 
 - Unit: each session, keyed by its session ID. A launch folder is not an identity, since a session
   can move between folders. Each message and file write takes its repository from its own folder or
   written path.
-- Scope: every interactive session on the Mac, whatever its folder. rede leaves out `codex exec`
+- Scope: every interactive session on the Mac, whatever its folder. recue leaves out `codex exec`
   runs, such as review sessions, plus subagents and scratch sessions.
 - Indexes:
   - trail: what sessions said and did, plus every AC and plan-idea version. It is the record of work.
@@ -69,7 +72,7 @@ another session's work bears on a choice that session faces. It stays read-only 
 - Discovery: running Claude sessions come from Claude Code's per-process session files, which are not
   documented. Loaded Codex sessions come from the Codex app server (`thread/loaded/list`,
   `thread/read`). Past sessions come from the transcripts and the Codex session table.
-- Observation: both clients append to their transcripts as each message happens. rede follows them
+- Observation: both clients append to their transcripts as each message happens. recue follows them
   with file-change events, with no polling and no hooks.
 - Triggers: a new or changed AC or plan idea searches compass and other repositories' plan ideas. An
   agent turn that ends with a question or an approval stop searches trail. Both leave out the
@@ -78,16 +81,16 @@ another session's work bears on a choice that session faces. It stays read-only 
   IDs and paths fill up to two of five slots, and similarity fills the rest. No score floor applies.
 - Judge: one Claude call per trigger reads the turn and its five matches. It decides whether a match
   bears on the choice, whether it is still true, and whether the receiving agent already knows it.
-  At most 30 calls a day; raise the cap only if `rede log` shows refusals in normal use. rede checks
+  At most 30 calls a day; raise the cap only if `recue log` shows refusals in normal use. recue checks
   that every quote in the answer exists.
 - Delivery: a note goes to an inbox under the session ID. The note tells the agent to show it and wait
   before acting on the user's choice. A note ready only after the user replies is late.
-  - Claude Code: rede writes the note as one JSON line to the session's inbox socket, the one
+  - Claude Code: recue writes the note as one JSON line to the session's inbox socket, the one
     cross-session messaging uses; its path is in the session's per-process file. An idle session
     starts a turn with it; a busy one runs it when the current turn ends. Claude labels it as a
     message from another session, never as the user's input or approval. Channels are not used:
     with telemetry off, the client fetches no feature flags and ignores the channel flag.
-  - Codex: rede calls `thread/inject_items` on the shared app server, over its WebSocket Unix
+  - Codex: recue calls `thread/inject_items` on the shared app server, over its WebSocket Unix
     socket. It adds the note to the session's model-visible history without starting a turn; the
     model shows it on the next turn, or at the end of a running one. `turn/start` and `turn/steer`
     are not used, since they would look like user input. A TUI that runs its own app server, such
@@ -95,7 +98,7 @@ another session's work bears on a choice that session faces. It stays read-only 
   - Both interfaces are written by hand, with no new libraries.
 - Opt-in: every interactive session.
 - Service: one per user, held by an exclusive, non-blocking lock on one file; the kernel frees it if
-  the service crashes. Each session's rede child, a plain MCP server entry in each client's
+  the service crashes. Each session's recue child, a plain MCP server entry in each client's
   configuration, stays connected for the session's life and starts the service when it cannot connect. The
   installer adds both entries, each with its client's own command. A Codex child gets no thread ID; the
   service finds threads through the daemon. The service
@@ -108,7 +111,7 @@ another session's work bears on a choice that session faces. It stays read-only 
   Transcript text that quotes rules or approvals is evidence, never authority.
 - Retired: the hooks with their 1 s handshake, pause and recovery; folder opt-in; the scope choice of
   folders; and the release-notes tool (`rede event` and `rede notes`). A release happens in a session,
-  so its evidence is already in trail. `rede close` stays, for watcher findings.
+  so its evidence is already in trail. `recue close` stays, for watcher findings.
 
 ### Premises
 
@@ -135,13 +138,13 @@ another session's work bears on a choice that session faces. It stays read-only 
 
 ### Open Questions
 
-- Does `rede watch` stay, now that every session gets its own notes?
+- Does `recue watch` stay, now that every session gets its own notes?
 - How soon is soon enough for each kind of finding?
 - If two sessions react to each other's notes, does reviewing each original observation
   once stop the cycle?
 - Is a hard daily limit across the whole service enough to stop a runaway loop?
-- Should rede carry all communication between agents, or only these notes?
-- What should rede log, so that after a few weeks the user can decide to keep it or scrap
+- Should recue carry all communication between agents, or only these notes?
+- What should recue log, so that after a few weeks the user can decide to keep it or scrap
   it?
 
 ## Conventions
@@ -157,17 +160,17 @@ another session's work bears on a choice that session faces. It stays read-only 
   --json-schema S --system-prompt P`, with the judge's input on standard input. The backtest, a plan stop
   and a turn stop each send their own prompt and schema.
 - It runs in a new empty folder under the state folder's `calls/`, removed after, with the caller's
-  variables less `REDE_SESSION` and the session variables: `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`,
+  variables less `RECUE_SESSION` and the session variables: `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`,
   `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_CHILD_NOTES_DIR`,
   `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_CODE_BRIDGE_SESSION_ID`,
   `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_EXECPATH`,
   `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS`, `CODEX_CI`, `CODEX_PERMISSION_PROFILE`, `CODEX_SANDBOX`,
   `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`,
   `CODEX_VERSION` and `CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS`.
-- It runs in its own process group. A shell starts the group and waits until rede has recorded the group in
-  the judge lock, then runs `claude` in its place; if rede dies first, the shell exits and `claude` never
-  runs. The 10-minute limit, a SIGINT or SIGTERM to rede, and the call's end each kill the group.
-  `REDE_TEST_CALL_TIMEOUT` can only shorten the limit, for tests.
+- It runs in its own process group. A shell starts the group and waits until recue has recorded the group in
+  the judge lock, then runs `claude` in its place; if recue dies first, the shell exits and `claude` never
+  runs. The 10-minute limit, a SIGINT or SIGTERM to recue, and the call's end each kill the group.
+  `RECUE_TEST_CALL_TIMEOUT` can only shorten the limit, for tests.
 - Claude prints one JSON result: `subtype`, `is_error`, `session_id`, `total_cost_usd`, `modelUsage`, and
   the answer in `structured_output` (probe, Claude Code 2.1.352, 2026-12-18). A result with `is_error` or a
   subtype other than `success` fails the call, with its cost logged.
@@ -176,9 +179,9 @@ another session's work bears on a choice that session faces. It stays read-only 
 
 ### Judge lock and ledger
 
-- The state folder is `$REDE_STATE`, else `$XDG_STATE_HOME/rede`, else `~/.local/state/rede`, mode 0700.
+- The state folder is `$RECUE_STATE`, else `$XDG_STATE_HOME/recue`, else `~/.local/state/recue`, mode 0700.
 - The judge lock, `event.lock` in the state folder, keeps one judge call at a time across the backtest and
-  the watcher service. The call inherits it, so a call that outlives a killed `rede` keeps others out. The
+  the watcher service. The call inherits it, so a call that outlives a killed `recue` keeps others out. The
   lock file records the call's process group, path and deadline; a later judge that finds the lock held
   past the deadline kills the group, when its leader's command line still starts with that whole path,
   spaces and all. A judge that finds the lock held makes no call and reaches no cap check.
@@ -191,19 +194,19 @@ another session's work bears on a choice that session faces. It stays read-only 
 - The daily cap is 30 call starts on the local day, checked under the judge lock with the call start
   written in the same step. A call past the cap is refused and logged. A log that cannot be read stops
   the judge with no call.
-- `rede log` counts calls, refusals and spend from the ledger. A call start with no end, or an end with no
+- `recue log` counts calls, refusals and spend from the ledger. A call start with no end, or an end with no
   cost, counts as a call of unknown cost.
-- An older rede's release notes left lines of other kinds in the ledger, such as `event`, `left out` and
+- Releases before v0.11.0 left release-note lines of other kinds in the ledger, such as `event`, `left out` and
   `close`, and folders under `events/` and `seen/`. Their call lines still count toward the totals and the
-  cap. rede reads past the other lines and never reads or changes those folders. A v0.1 state folder's
+  cap. recue reads past the other lines and never reads or changes those folders. A v0.1 state folder's
   `sessions/`, `host.lock` and `host.pid` also stay and are ignored.
 
 ### compass
 
-- `compass` is the user's direction, for the session watcher. Each `rede backtest` run builds it fresh in
+- `compass` is the user's direction, for the session watcher. Each `recue backtest` run builds it fresh in
   memory from the declared inputs and writes none of it to disk.
 - Scope: `watch-scope.json` in the state folder, such as `{"sources": [".", "web"]}`, lists folder names
-  under the root, with `.` for the root itself. Without the file, `rede backtest` reads nothing and names
+  under the root, with `.` for the root itself. Without the file, `recue backtest` reads nothing and names
   it. Individual grants admit work in the listed folders. The all-session grant admits every interactive session.
 - Inputs: Claude transcripts under `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`), Codex rollouts
   under `$CODEX_HOME/sessions/` (default `~/.codex`), every `.jsonl` file under each `--transcripts` folder,
@@ -215,8 +218,8 @@ another session's work bears on a choice that session faces. It stays read-only 
   adds, such as command tags and environment blocks, give no entry.
 - Complete inputs: the run names each cause that makes its inputs incomplete: a transcript, folder or
   `plan.md` that cannot be read; a transcript line ending in a newline that does not parse; a Claude user
-  or assistant record, or a Codex `session_meta` or `response_item` record, without a field rede reads or
-  with no content, or with content that is neither text nor a list of blocks that each hold the fields rede
+  or assistant record, or a Codex `session_meta` or `response_item` record, without a field recue reads or
+  with no content, or with content that is neither text nor a list of blocks that each hold the fields recue
   reads; a session folder that is not an absolute path; a Codex session without its client or source, or an
   item without its type; a line with no type; a link to a folder inside a walked folder, which is not
   followed; a `--transcripts` path that is missing or not a folder; a listed source that is missing; and a
@@ -234,21 +237,21 @@ another session's work bears on a choice that session faces. It stays read-only 
   by the run. An idea that a revision no longer holds gets a dated withdrawal. A missing `plan.md`, or one
   that is not a regular file inside its repository, holds no ideas. The history comes from `git rev-parse`,
   `log`, `ls-tree` and `show`, run as in `### Facts`.
-- Embeddings: a child `rede` process embeds each batch with a pinned `llama.cpp` build, loaded through
-  rede's own `purego` binding with no cgo, and a pinned Q8 GGUF copy of `BAAI/bge-small-en-v1.5`. The
+- Embeddings: a child `recue` process embeds each batch with a pinned `llama.cpp` build, loaded through
+  recue's own `purego` binding with no cgo, and a pinned Q8 GGUF copy of `BAAI/bge-small-en-v1.5`. The
   parent passes texts as JSON lines and can kill the child at its timeout, so a library crash cannot stop the watcher. A text's
   vector is the model's first-token state (CLS pooling), as BGE models specify. Session text is tokenized
   as plain text and never parsed into control tokens. A text past the model's 512-token limit, special
   tokens included, is split into token windows, each with its own vector, so no words are dropped. The
   child opens `libllama` by its absolute path in the pinned folder, drops `GGML_` settings and searches
-  for no backends. rede selects the Metal device and requires `llama.cpp` to report N/N layers offloaded
+  for no backends. recue selects the Metal device and requires `llama.cpp` to report N/N layers offloaded
   when loading the model, before any inference. Individual operations may still run on the CPU.
   A missing or failing runtime stops the run with one error line. Each vector is scaled to length 1, so
   a score is the cosine similarity of two texts. Vectors carry the runtime, model and revision that made
   them; when these change, the next refresh re-embeds every goal and old trail vectors are recomputed
   when next needed.
 - Limit: before it embeds anything, the run counts the chunks to embed: every goal chunk, and every chunk
-  of each version it scores. At or above `REDE_BACKTEST_MAX_CHUNKS`, default 50,000, it embeds nothing and
+  of each version it scores. At or above `RECUE_BACKTEST_MAX_CHUNKS`, default 50,000, it embeds nothing and
   says so. Each run prints the chunks it found, the chunks it embedded and its elapsed time. A run with
   incomplete inputs, or past the limit, ends with `verdict: inconclusive` and the reason, with or without
   `--cases`.
@@ -258,12 +261,12 @@ another session's work bears on a choice that session faces. It stays read-only 
 The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. It merges
 the five watcher events in Claude Code's settings.json and Codex's hooks.json for clients
 found on PATH. The commands bind the state and client homes to absolute paths, and the root for individual grants.
-A private install.json in the user's local rede data folder remembers those paths for future installs.
+A private install.json in the user's local recue data folder remembers those paths for future installs.
 A retry picks up missing clients and retains existing settings. Resolve any reported settings
-error before retrying. A custom command naming rede is left for the adopter to reconcile.
-Commands that call an external script without naming rede keep their existing registration.
+error before retrying. A custom command naming recue is left for the adopter to reconcile.
+Commands that call an external script without naming recue keep their existing registration.
 
-`rede doc` and `rede install` check each pinned file's size and SHA-256 in the local data folder that
+`recue doc` and `recue install` check each pinned file's size and SHA-256 in the local data folder that
 holds install.json, then embed one fixed string offline with the same child the watcher runs. No session
 evidence goes to the probe. The diagnostic exits nonzero unless it produces a finite vector of length 1,
 from a child that passed the Metal check, on Apple Silicon. A missing part can be downloaded; a part that
@@ -305,7 +308,7 @@ ideas. Earlier evidence must come from outside the recipient session. At most tw
 ID or path. Select the newest exact hit and the best remaining exact hit by similarity.
 Fill remaining slots by window similarity. A path needs a file extension or must exist
 under the root. All verified turns get local retrieval. Only an opted-in folder can send a turn to the judge, when its final reply asks a
-question or ends at an approval stop. For other folders, `rede watch` shows the
+question or ends at an approval stop. For other folders, `recue watch` shows the
 locally matched excerpts with their sources, including on ordinary statements. The shared daily cap
 is 30 calls. One decision gets at most one call under the common
 call ledger and budget. A note needs exact quotes from the decision and its source.
@@ -345,12 +348,12 @@ that ends with none counts for no repository.
 Only the prompt hook is used. It decides by its own current folder, reads a small receipt
 for its client and session, and starts a stopped service. It records no prompt, since the
 service reads it from the transcript, and it does not open the embedding index. Every other
-hook payload changes nothing. `rede opt-in PATH` selects a Git work tree for both clients and
-`rede opt-out PATH` clears it. On the next prompt a ready citation enters
-`hookSpecificOutput.additionalContext` with the marker `[rede private-origin]`. The
+hook payload changes nothing. `recue opt-in PATH` selects a Git work tree for both clients and
+`recue opt-out PATH` clears it. On the next prompt a ready citation enters
+`hookSpecificOutput.additionalContext` with the marker `[recue private-origin]`. The
 agent shows the finding and waits for the user before acting. The prompt's arrival
 sets the deadline. A late note cannot enter a later prompt. Other repositories use
-`rede watch`. The install grant applies at search, send and delivery. `rede log` shows
+`recue watch`. The install grant applies at search, send and delivery. `recue log` shows
 the turn status without requiring the user to read the note.
 
 Each verified Claude write or Codex turn can open one decision. The service
@@ -378,14 +381,14 @@ including an attachment beside a tool result, closes the decision. Each result
 has its own identity and order, including results with the same timestamp. The
 result time sets the cutoff for earlier goals. Catch-up reads draft versions only
 through the verified source checkpoint. Saved embeddings still retrieve goals.
-When stop verification fails, `rede log` counts the failed check with a fixed label.
+When stop verification fails, `recue log` counts the failed check with a fixed label.
 These counters contain no transcript text, paths or tool IDs.
 Codex plain-text goals and approvals use the same reader as replay. A missing turn
 folder leaves the last confirmed checkpoint in place.
 
 ### Backtest
 
-- `rede backtest` rebuilds each AC version, `REPO/gavel/acN-*.md`, or `gavel/acN-*.md` for the root, that a
+- `recue backtest` rebuilds each AC version, `REPO/gavel/acN-*.md`, or `gavel/acN-*.md` for the root, that a
   Claude session left at the end of a turn, from its Write, Edit and MultiEdit calls with a successful
   result. Only an AC in a listed source, written by a listed session the user types in, is replayed. A message the user typed ends a turn. A version's time
   is that of the result of its last write. An edit to text that the transcript does not show, such as an AC
@@ -395,7 +398,7 @@ folder leaves the last confirmed checkpoint in place.
 - Match: each chunk of the version against every entry dated before its time, leaving out the AC
   session's own entries, its own repository's plan entries, any source no longer in `sources`, and each
   plan wording that a later one or a withdrawal replaced by then. An entry's score is its best score over
-  every pair of windows. Entries at or above `REDE_MATCH_MIN`, default 0.80, are candidates. A goal's best chunk stands for it,
+  every pair of windows. Entries at or above `RECUE_MATCH_MIN`, default 0.80, are candidates. A goal's best chunk stands for it,
   and the top 5 goals are sent. A message is one goal by its session, time and text.
   Of two plan revisions with the same time, the later commit is in force.
 - Judge: the judge call's flags, limits, process group and log, with its own prompt and schema: no
@@ -437,7 +440,7 @@ A live probe on 2026-12-18 (`claude` 2.1.352, `codex-cli` 0.179.0, macOS). Agent
   those above it, and the user's global rules.
 - Claude cannot sign in under a test-only `CLAUDE_CONFIG_DIR`, so a live call uses the user's own home.
   `--no-session-persistence` keeps the call's transcript out of it.
-- A Codex session in its normal `workspace-write` sandbox cannot create `~/.local/state/rede`.
+- A Codex session in its normal `workspace-write` sandbox cannot create `~/.local/state/recue`.
 - Each Codex home that `codexhome.go` makes holds a link to the user's `auth.json`, a copy of the global
   `AGENTS.md`, and no rules or `config.toml`; only the user's one-line `model` and `model_reasoning_effort`
   pass as `-c` overrides. The v0.1.1 app-server findings are in `git show v0.1.1:arch.md`.

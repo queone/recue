@@ -1,8 +1,22 @@
-# rede History
+# recue History
 
 One section per release that made a decision or accepted a risk, newest first, with the reason for each.
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
+
+## v0.15.0
+
+Decisions:
+
+- Rename the tool from rede to recue everywhere, names no user sees included, so no old name invites
+  confusion later. CUE stands for Contextual Understanding Engine.
+- Read no old name in code. The user converts the moved state, data, hooks and transcript markers once,
+  by hand.
+
+Risks:
+
+- Replacing the old note markers in transcripts also rewrites quoted mentions in user messages; a copy
+  keeps the originals.
 
 ## v0.14.0
 

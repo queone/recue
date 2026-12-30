@@ -10,13 +10,13 @@ import (
 	"time"
 )
 
-// DefaultMaxChunks bounds the chunks one backtest embeds when $REDE_BACKTEST_MAX_CHUNKS is unset. It is a first
+// DefaultMaxChunks bounds the chunks one backtest embeds when $RECUE_BACKTEST_MAX_CHUNKS is unset. It is a first
 // guess until a real run gives a basis.
 const DefaultMaxChunks = 50000
 
-// MaxChunks returns the chunk limit: $REDE_BACKTEST_MAX_CHUNKS, else DefaultMaxChunks.
+// MaxChunks returns the chunk limit: $RECUE_BACKTEST_MAX_CHUNKS, else DefaultMaxChunks.
 func MaxChunks() int {
-	if n, err := strconv.Atoi(os.Getenv("REDE_BACKTEST_MAX_CHUNKS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("RECUE_BACKTEST_MAX_CHUNKS")); err == nil && n > 0 {
 		return n
 	}
 	return DefaultMaxChunks
@@ -26,7 +26,7 @@ func MaxChunks() int {
 const (
 	KindAgent      = "agent"
 	KindAC         = "ac"
-	PrivateOrigin  = "[rede private-origin]"
+	PrivateOrigin  = "[recue private-origin]"
 	KindMessage    = "message"    // words the user typed in a session
 	KindIdea       = "idea"       // one wording of a plan.md idea
 	KindWithdrawal = "withdrawal" // a plan.md idea that was removed
