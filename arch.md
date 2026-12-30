@@ -50,17 +50,18 @@ waits in the live store for the session's next prompt.
 
 ## Product Direction
 
-rede is becoming one session watcher: a single service that reads every interactive Claude Code and
-Codex session under the root and puts a cited note into a session when another session's work bears
-on a choice that session faces. It stays read-only and advisory. `plan.md` tracks the work.
+rede is becoming one session watcher: a single service that reads and keeps every interactive Claude
+Code and Codex session on the Mac, whatever its folder, and puts a cited note into a session when
+another session's work bears on a choice that session faces. It stays read-only and advisory.
+`plan.md` tracks the work.
 
 ### Design
 
 - Unit: each session, keyed by its session ID. A launch folder is not an identity, since a session
   can move between folders. Each message and file write takes its repository from its own folder or
   written path.
-- Scope: every interactive session. rede keeps each message or write that falls under the root, and
-  leaves out `codex exec` runs, such as review sessions, plus subagents and scratch sessions.
+- Scope: every interactive session on the Mac, whatever its folder. rede leaves out `codex exec`
+  runs, such as review sessions, plus subagents and scratch sessions.
 - Indexes:
   - trail: what sessions said and did, plus every AC and plan-idea version. It is the record of work.
   - compass: the user's messages, each paired with the agent message it answers. It is the record of
@@ -100,7 +101,7 @@ on a choice that session faces. It stays read-only and advisory. `plan.md` track
   service finds threads through the daemon. The service
   stops after a short grace period with no child connected, and closes its socket before it frees
   the lock.
-- Privacy: the install grant covers reading and judging every session under the root. Before a write
+- Privacy: the install grant covers reading and judging every session on the Mac. Before a write
   to a public repository, the writer checks that it contains no private plans or information.
 - Evidence and loops: a note cites its sources by session and time. A relayed message keeps its
   original source, so it starts no new call, and each original observation is reviewed once.
@@ -311,7 +312,7 @@ from a client the user types in. It leaves out `-p` runs, subagents and `exec` r
 A Claude session runs while its session file names a live process with the recorded start
 time. A Codex session runs while its writer lock exists and is held, and its rollout's header
 shows a client the user types in. The service watches the transcripts of running sessions, whatever
-their age, and those changed in the last hour, each allowed Claude project folder, and the folders where
+their age, and those changed in the last hour, each Claude project folder, and the folders where
 session files, rollouts and writer locks appear, with the system's file events. It rescans
 every 30 s for what they miss.
 

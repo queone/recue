@@ -98,77 +98,17 @@ func claudeDirName(p string) string {
 	}, p)
 }
 
-// Only used on a discovery error. Claude's encoding maps both separators and
-// punctuation to '-'. Check possible allowed folders before reporting a gap.
-func allowedClaudeFolder(root, name string, scope Scope) bool {
-	for _, repo := range scope.Sources {
-		dir := filepath.Join(root, repo)
-		if claudeDirName(dir) == name {
-			return true
-		}
-		if (repo == "." && scope.AllRoot == "") || !strings.HasPrefix(name, claudeDirName(dir)+"-") {
-			continue
-		}
-		found := false
-		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !entry.IsDir() {
-				return nil
-			}
-			key := claudeDirName(path)
-			if key == name {
-				found = true
-				return filepath.SkipAll
-			}
-			if !strings.HasPrefix(name, key+"-") {
-				return filepath.SkipDir
-			}
-			return nil
-		})
-		if found || err != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// claudeFolderMatch reports whether a Claude project folder's name is one liveFiles lists: a source's own
-// folder, or one nested under it.
-func claudeFolderMatch(root string, scope Scope) func(name string) bool {
-	allowedDirs := map[string]bool{}
-	var nestedPrefixes []string
-	for _, repo := range scope.Sources {
-		name := claudeDirName(filepath.Join(root, repo))
-		allowedDirs[name] = true
-		if repo != "." || scope.AllRoot != "" {
-			nestedPrefixes = append(nestedPrefixes, name+"-")
-		}
-	}
-	return func(name string) bool {
-		return allowedDirs[name] || slices.ContainsFunc(nestedPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
-	}
-}
-
-func liveFiles(claude, codex, root string, scope Scope, known map[string]bool) ([]string, error) {
+func liveFiles(claude, codex string) ([]string, error) {
 	var paths []string
-	listed := claudeFolderMatch(root, scope)
 	for _, dir := range []string{filepath.Join(claude, "projects"), filepath.Join(codex, "sessions")} {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if filepath.Dir(path) == filepath.Join(claude, "projects") && !known[path] && !allowedClaudeFolder(root, filepath.Base(path), scope) {
-					return filepath.SkipDir
-				}
 				return err
 			}
 			if d.IsDir() {
-				if dir == filepath.Join(claude, "projects") && filepath.Dir(path) == dir && !listed(d.Name()) {
-					return filepath.SkipDir
-				}
 				if filepath.Base(d.Name()) == "subagents" {
 					return filepath.SkipDir
 				}
@@ -204,14 +144,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 	since := now.Add(-retention)
 	d.Expire(scope, now)
 	d.Incomplete = ""
-	known := map[string]bool{}
-	for _, path := range d.SourcePaths {
-		known[path], known[filepath.Dir(path)] = true, true
-	}
-	for _, c := range d.Clients {
-		known[c.Transcript], known[filepath.Dir(c.Transcript)] = true, true
-	}
-	files, err := liveFiles(claude, codex, root, scope, known)
+	files, err := liveFiles(claude, codex)
 	if err != nil {
 		return d, err
 	}
@@ -224,15 +157,12 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 	}
 	var additions []Entry
 	for _, path := range files {
-		unadmitted := func() bool {
-			dir := filepath.Dir(path)
-			return !known[path] && !known[dir] && filepath.Dir(dir) == filepath.Join(claude, "projects") && !allowedClaudeFolder(root, filepath.Base(dir), scope)
-		}
+		// A transcript that vanished or cannot be identified is skipped, as the follower skips it.
 		st, e := os.Stat(path)
+		if errors.Is(e, fs.ErrNotExist) {
+			continue
+		}
 		if e != nil {
-			if unadmitted() {
-				continue
-			}
 			return d, e
 		}
 		if st.ModTime().Before(since) {
@@ -240,13 +170,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		}
 		// Include the session ID in the checkpoint. A replaced file never inherits another session's offset.
 		client, id, launch, e := Identity(path)
-		if e != nil {
-			if unadmitted() {
-				continue
-			}
-			return d, fmt.Errorf("%s: %w", filepath.Base(path), e)
-		}
-		if client == "" {
+		if e != nil || client == "" {
 			continue
 		}
 		// Each line counts for the repository its own folder names, so one transcript can feed several.

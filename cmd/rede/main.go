@@ -12,7 +12,7 @@ import (
 	"github.com/queone/rede/internal/embed"
 )
 
-const programVersion = "0.12.0"
+const programVersion = "0.13.0"
 
 const (
 	programName = "rede"

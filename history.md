@@ -4,6 +4,19 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.13.0
+
+Decisions:
+
+- Read every Claude transcript, wherever its session started, as for Codex rollouts. The start
+  folder never limits which sessions rede reads.
+- Skip a transcript that vanished or cannot be identified during catch-up, as the follower does, so
+  one broken file anywhere cannot stop catch-up.
+
+Risks:
+
+- A transcript with a broken header is skipped without a log line in catch-up.
+
 ## v0.12.0
 
 Decisions:
@@ -17,6 +30,7 @@ Decisions:
 Risks:
 
 - A Claude session started outside the allowed folders stays unseen after it moves in.
+  (replaced in v0.13.0)
 - A same-length rewrite inside a transcript goes unseen, because clients only append.
 - A failed event pauses the store until the next prompt recovers from the transcripts.
 - One invalid line stops reading that transcript until it changes; the log shows it.

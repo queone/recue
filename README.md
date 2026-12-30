@@ -50,7 +50,7 @@ The search runs on the Mac with a small local model; only `--judge` calls Claude
 
 Use `rede install` for the embedding setup.
 
-List the folders under the root whose sessions and `plan.md` ideas `rede` may read, `.` for the root
+List the folders under the root whose session work and `plan.md` ideas `rede` may use, `.` for the root
 itself, in `watch-scope.json` in the state folder:
 
 ```sh

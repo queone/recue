@@ -481,24 +481,16 @@ func keepChanges(h *Hook, allowed func(string) bool) (left, dropped bool) {
 	return len(changes) > 0, dropped
 }
 
-// FollowFiles lists the transcripts the follower reads: each Claude transcript in a project folder the scope
-// allows, and each Codex rollout. known names files and folders read before. folders lists each Claude
-// project folder the scope allows, empty ones included, for file events.
-func FollowFiles(claude, codex, root string, scope Scope, known map[string]bool) (files, folders []string, err error) {
-	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
+// FollowFiles lists the transcripts the follower reads: each Claude transcript and each Codex rollout,
+// wherever its session started. folders lists each Claude project folder, empty ones included, for file
+// events.
+func FollowFiles(claude, codex string) (files, folders []string, err error) {
+	if files, err = liveFiles(claude, codex); err != nil {
 		return nil, nil, err
 	}
-	if scope, err = scope.Discover(); err != nil {
-		return nil, nil, err
-	}
-	if files, err = liveFiles(claude, codex, real, scope, known); err != nil {
-		return nil, nil, err
-	}
-	listed := claudeFolderMatch(real, scope)
 	entries, _ := os.ReadDir(filepath.Join(claude, "projects"))
 	for _, e := range entries {
-		if e.IsDir() && listed(e.Name()) {
+		if e.IsDir() {
 			folders = append(folders, filepath.Join(claude, "projects", e.Name()))
 		}
 	}

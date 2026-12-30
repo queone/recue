@@ -143,8 +143,13 @@ Highest IE number used: 14
   - Removal: drop the hooks, the 1 s handshake, its pause and recovery, the Codex hook
     trust entries and the process-ancestor liveness check. `rede install` removes its
     existing hooks.
-  - Scope: read every interactive session. Keep each message or file write whose
-    folder or path falls under the root.
+  - Scope: read and keep every interactive session on the Mac, wherever it started
+    or works. No folder limits what rede reads or keeps.
+    Not yet met: rede still keeps only the lines, replies and writes whose folder is
+    under the root, and counts a write only when its writer's folder is allowed.
+  - Late notes: a missed prompt hook leaves the receipt's prompt time stale, so the
+    next hook can deliver a late note. This is a defect today. Let the follower
+    record each prompt's time on the receipt before the hook goes.
   - Opt-in: every interactive session, automatically. Claude's inbox socket reaches
     every session, and Codex's `thread/inject_items` every session the daemon hosts,
     with no per-session step, no plugin and no launch flag.
@@ -162,36 +167,28 @@ Highest IE number used: 14
   - Settled: the installer adds both MCP entries, each with its client's own command.
     A Codex child gets no thread ID; the service finds threads through the daemon.
 
-- IE14: Close the gaps the hookless-follower change review left open, which shipped
-  as they were.
-  - Launch filter: the follower reads only Claude transcripts whose launch folder is
-    allowed, so a session started elsewhere that later moves in stays unseen. Option:
-    read every Claude transcript and keep only in-scope lines, as for Codex rollouts.
-  - Writer rule: a write counts only when its writer's folder is allowed, so a write
-    from an outside folder to an allowed path gives no version. That change's scope
-    said the written path's repository decides.
-  - `plan.md`: a write to it gives no version; its ideas are read from disk. That change's
-    tests said it gives a version.
-  - Rewrites: the follower rereads a transcript that is replaced, shorter, or whose
-    header or bytes before the saved place changed. A same-length rewrite between the
-    header and the tail goes unseen. That change's scope said "different file".
+- IE14: Close the follower's open gaps.
+  - Repeat judging: the live turn path has no already-offered check, so a later turn
+    can spend another judge call on the same evidence, up to the daily cap.
+  - Bad lines: one invalid, complete line pins that transcript's saved place before
+    it, and the shared catch-up can then fail and pause the store for every session.
+    None has been seen.
+  - Restart: startup ends every tracked session but keeps its saved place, so a plan
+    write read before a restart has no pending turn when its turn end arrives, and
+    that turn is not judged.
+  - Replaced receipt: a later turn end replaces an earlier turn's unjudged receipt,
+    so that turn is never judged. Its note would be late anyway.
   - Failed event: the saved place moves past it, and the store pauses until the next
-    prompt recovers from the transcripts. A failed write is not retried.
-  - Relative Codex paths: a waiting file change with a relative path is dropped. All
-    7,315 local file-change paths are absolute today.
-  - Pending receipts: a later turn end can replace a failed turn's pending receipt.
-  - Bad lines: one invalid line stops reading that transcript until it changes. The
-    log shows it.
-  - Scan cost: each scan briefly takes a shared lock on any unheld stale Codex lock,
-    and runs `ps` once per Claude session file.
-  - Late notes: a lost prompt hook lets a late note be delivered; this predates the
-    follower. Let the follower record each prompt's time on the pending receipt, so
-    the late deadline holds without the hook. Fits the delivery change.
-  - Repeat judging: `judgeTurn` has no already-offered check, and no test covers
-    repeat judging on the live turn path.
+    prompt recovers from the transcripts. Accepted in v0.12.0.
+  - Rewrites: a same-length rewrite between a transcript's header and its tail goes
+    unseen. Accepted in v0.12.0.
+  - Relative Codex paths: a file change with a relative path that arrives before its
+    turn's folder is dropped. None has been seen.
+  - Store reloads: the service reloads its whole store, about 200 ms each, several
+    times a minute while a session works. Measure its share of CPU before fixing.
   - Tests:
     - The pause test shows only that observation resumes; it cannot inject a
       short-lived store failure.
     - The upgrade test writes the old store with today's code, not a v0.11.0 binary.
-    - The unchanged-goal and lost-hook cases were removed with the legacy stop path;
-      no live-path test replaces them.
+    - No live-path test covers unchanged goals or a missed hook since the legacy
+      cases were removed.

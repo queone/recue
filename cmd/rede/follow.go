@@ -121,11 +121,7 @@ func (r *runner) scan(f *following, log timingLog) error {
 		}
 		return ok
 	}
-	known := map[string]bool{}
-	for path := range f.points {
-		known[path], known[filepath.Dir(path)] = true, true
-	}
-	files, folders, err := watch.FollowFiles(r.claudeHome, r.codexHome, r.root, scope, known)
+	files, folders, err := watch.FollowFiles(r.claudeHome, r.codexHome)
 	if err != nil {
 		log.add("follow: listing transcripts failed: %v", err)
 	}
