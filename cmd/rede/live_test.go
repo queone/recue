@@ -10,9 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,31 +22,89 @@ import (
 
 type liveWorld struct {
 	*watchWorld
-	disk   watch.LiveStore
-	socket string
-	pid    int
-	stamp  string
+	disk    watch.LiveStore
+	socket  string
+	locks   map[string]*os.File
+	paths   map[string]string
+	items   int
+	service *exec.Cmd
 }
 
+// startLive starts the service with session a running in the root. REDE_RESCAN is 2s unless an option sets it.
 func startLive(t *testing.T, options ...string) *liveWorld {
+	t.Helper()
+	l := newLive(t)
+	l.start(options...)
+	return l
+}
+
+// newLive makes the world, with session a running in the root, and starts no service.
+func newLive(t *testing.T) *liveWorld {
 	t.Helper()
 	w := newWatchWorld(t, ".", "alpha")
 	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
-	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), pid: os.Getpid()}
-	_, _, l.stamp = procInfo(l.pid)
+	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), locks: map[string]*os.File{}, paths: map[string]string{}}
 	write(t, filepath.Join(w.root, "plan.md"), "- IE1: @s98 keep manifest\n")
 	write(t, filepath.Join(w.root, "alpha", "plan.md"), "- IE1: @s99 same-repo decoy\n")
-	exe, e := os.Executable()
-	must(t, e)
-	cmd := exec.Command(exe, "watch-service")
-	cmd.Env = append(append(append([]string{}, w.env...), w.extra...), options...)
-	cmd.Env = append(cmd.Env, "REDE_TEST_ROLE=rede")
-	cmd.Dir = w.root
-	must(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); os.RemoveAll(filepath.Dir(l.socket)) })
-	until(t, func() bool { _, e := os.Stat(l.socket); return e == nil })
+	for _, d := range []string{filepath.Join(l.codex, "sessions", time.Now().Format("2006/01/02")), filepath.Join(l.codex, "thread-writer-locks"), filepath.Join(l.claude, "projects"), filepath.Join(l.claude, "sessions")} {
+		must(t, os.MkdirAll(d, 0o700))
+	}
+	l.thread("a")
+	// A prompt hook starts a service of its own; stop any that holds the owner lock after the test's own ends.
+	t.Cleanup(func() {
+		owner := filepath.Join(filepath.Dir(l.socket), "owner")
+		for range 50 {
+			if f, err := os.Open(owner); err == nil {
+				if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+					b, _ := io.ReadAll(f)
+					if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 1 {
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+					}
+				}
+				f.Close()
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		os.RemoveAll(filepath.Dir(l.socket))
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			b, _ := os.ReadFile(filepath.Join(l.disk.Dir, "timings"))
+			d, _ := l.disk.Read()
+			t.Logf("timings:\n%s\nturns: %s\nincomplete: %q paused: %q counts: %v", b, l.turns(), d.Incomplete, l.disk.Paused(), d.Counts)
+			out, _ := exec.Command("lsof", filepath.Join(l.state, "event.lock")).CombinedOutput()
+			lock, _ := os.ReadFile(filepath.Join(l.state, "event.lock"))
+			ledger, _ := os.ReadFile(filepath.Join(l.state, "log.jsonl"))
+			files, _ := filepath.Glob(filepath.Join(l.fakeLog, "*"))
+			t.Logf("DEBUG lock holders:\n%s\n%s\nledger:\n%s\nfake: %v", out, lock, ledger, files)
+		}
+	})
 	return l
 }
+
+// start starts the service and waits until its first scan is done.
+func (l *liveWorld) start(options ...string) {
+	l.t.Helper()
+	exe, e := os.Executable()
+	must(l.t, e)
+	cmd := exec.Command(exe, "watch-service")
+	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "REDE_RESCAN=2s")
+	cmd.Env = append(append(cmd.Env, options...), "REDE_TEST_ROLE=rede")
+	cmd.Dir = l.root
+	must(l.t, cmd.Start())
+	l.service = cmd
+	l.t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); os.RemoveAll(filepath.Dir(l.socket)) })
+	until(l.t, func() bool { _, e := os.Stat(l.socket); return e == nil })
+}
+
+// crash kills the service as a crash would, leaving its store and receipts as they were.
+func (l *liveWorld) crash() {
+	l.t.Helper()
+	_ = l.service.Process.Kill()
+	_ = l.service.Wait()
+	os.Remove(l.socket)
+}
+
 func until(t *testing.T, ready func() bool) {
 	t.Helper()
 	end := time.Now().Add(12 * time.Second)
@@ -58,29 +116,73 @@ func until(t *testing.T, ready func() bool) {
 	}
 	t.Fatal("timed out waiting for live state")
 }
+
+// thread starts a running Codex session id in the root: its rollout and its held writer lock.
+func (l *liveWorld) thread(id string) string {
+	if path, ok := l.paths[id]; ok {
+		return path
+	}
+	path := filepath.Join(l.codex, "sessions", time.Now().Format("2006/01/02"), "rollout-2026-12-29T00-00-00-"+id+".jsonl")
+	meta, _ := json.Marshal(rec{"type": "session_meta", "timestamp": time.Now().Format(time.RFC3339Nano), "payload": rec{"id": id,
+		"cwd": l.root, "originator": "codex-tui", "source": "cli", "thread_source": "user"}})
+	write(l.t, path, string(meta)+"\n")
+	l.paths[id] = path
+	l.hold(id)
+	return path
+}
+
+// hold takes session id's writer lock, as Codex does while the session is loaded.
+func (l *liveWorld) hold(id string) {
+	f, e := os.OpenFile(filepath.Join(l.codex, "thread-writer-locks", id+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	must(l.t, e)
+	must(l.t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX))
+	l.locks[id] = f
+	l.t.Cleanup(func() { f.Close() })
+}
+
+// end unloads session id: Codex releases and removes its writer lock.
+func (l *liveWorld) end(id string) {
+	if f, ok := l.locks[id]; ok {
+		must(l.t, os.Remove(f.Name()))
+		f.Close()
+		delete(l.locks, id)
+	}
+}
+
+// send appends to session id's rollout the lines Codex writes for event: a prompt, a write of the AC with the
+// text plan, or a turn end with the reply "Awaiting Implement.".
 func (l *liveWorld) send(id, turn, event, plan string) {
 	l.t.Helper()
-	h := watch.Hook{ID: id, Turn: turn, Cwd: filepath.Join(l.root, "alpha"), Path: filepath.Join(l.base, "synthetic.jsonl"), Event: event, Last: "Awaiting Implement."}
-	write(l.t, h.Path, fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":%q,"cwd":%q}}
-{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%q}]}}
-`, turn, h.Cwd, h.Last))
-	if event == "PostToolUse" {
-		path := "gavel/ac7-manifest.md"
-		h.Tool = "apply_patch"
-		h.ToolID = "inner"
-		h.Input, _ = json.Marshal(map[string]string{"command": "*** Begin Patch\n*** Add File: " + path + "\n+" + plan + "\n*** End Patch"})
-		h.Output, _ = json.Marshal("Exit code: 0\nSuccess. Updated the following files:\nA " + path + "\n")
-		write(l.t, filepath.Join(h.Cwd, path), plan+"\n")
+	path := l.thread(id)
+	cwd := filepath.Join(l.root, "alpha")
+	now := func() string { return time.Now().Format(time.RFC3339Nano) }
+	var lines []rec
+	switch event {
+	case "UserPromptSubmit":
+		lines = []rec{
+			{"type": "event_msg", "timestamp": now(), "payload": rec{"type": "task_started", "turn_id": turn}},
+			{"type": "turn_context", "timestamp": now(), "payload": rec{"turn_id": turn, "cwd": cwd}},
+			{"type": "response_item", "timestamp": now(), "payload": rec{"type": "message", "role": "user", "content": []rec{{"type": "input_text", "text": "prompt " + turn}}}},
+			{"type": "event_msg", "timestamp": now(), "payload": rec{"type": "item_completed", "turn_id": turn, "item": rec{"type": "UserMessage", "id": "user-" + turn}}},
+		}
+	case "PostToolUse":
+		file := filepath.Join(cwd, "gavel", "ac7-manifest.md")
+		write(l.t, file, plan+"\n")
+		l.items++
+		lines = []rec{{"type": "event_msg", "timestamp": now(), "payload": rec{"type": "item_completed", "turn_id": turn, "item": rec{
+			"type": "FileChange", "id": fmt.Sprintf("patch-%d", l.items), "status": "completed", "changes": rec{file: rec{"type": "add", "content": plan + "\n"}}}}}}
+	case "Stop":
+		lines = []rec{
+			{"type": "response_item", "timestamp": now(), "payload": rec{"type": "message", "role": "assistant", "phase": "final_answer", "content": []rec{{"type": "output_text", "text": "Awaiting Implement."}}}},
+			{"type": "event_msg", "timestamp": now(), "payload": rec{"type": "task_complete", "turn_id": turn, "last_agent_message": "Awaiting Implement."}},
+		}
 	}
-	c, e := net.DialTimeout("unix", l.socket, time.Second)
-	must(l.t, e)
-	var ack [1]byte
-	_, e = io.ReadFull(c, ack[:])
-	must(l.t, e)
-	must(l.t, json.NewEncoder(c).Encode(watch.Signal{Hook: h, Client: "codex", PID: l.pid, Process: l.stamp, At: time.Now()}))
-	_, e = io.ReadFull(c, ack[:])
-	must(l.t, e)
-	c.Close()
+	var b strings.Builder
+	for _, line := range lines {
+		raw, _ := json.Marshal(line)
+		b.Write(append(raw, '\n'))
+	}
+	appendTo(l.t, path, b.String())
 }
 func (l *liveWorld) plan(turn string) {
 	p := pilot{root: l.root, state: l.state, disk: l.disk}
@@ -92,6 +194,34 @@ func (l *liveWorld) plan(turn string) {
 
 const conflict = `REDE_FAKE_ANSWER={"finding":{"decision":"Approve this export","goal":"G1","ac_quote":"omit manifest","goal_quote":"keep manifest","gap":"the manifest would be absent","question":"Is the manifest still required?"}}`
 
+// turns gives the turn receipts as rede log lists them.
+func (l *liveWorld) turns() string {
+	var b bytes.Buffer
+	_ = pilot{root: l.root, state: l.state, disk: l.disk}.listTurns(&b)
+	return b.String()
+}
+
+// hook runs rede hook client with payload on its input and gives its output.
+func (l *liveWorld) hook(client string, h watch.Hook) string {
+	l.t.Helper()
+	exe, err := os.Executable()
+	must(l.t, err)
+	payload, err := json.Marshal(h)
+	must(l.t, err)
+	cmd := exec.Command(exe, "hook", client)
+	cmd.Dir = l.root
+	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "REDE_TEST_ROLE=rede")
+	cmd.Stdin = bytes.NewReader(payload)
+	out, err := cmd.Output()
+	must(l.t, err)
+	return string(out)
+}
+
+// prompt runs the prompt hook of session a's turn in alpha and gives the note it collected.
+func (l *liveWorld) prompt(turn string) string {
+	return l.hook("codex", watch.Hook{Event: "UserPromptSubmit", ID: "a", Turn: turn, Cwd: filepath.Join(l.root, "alpha"), Path: l.thread("a")})
+}
+
 func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict)
@@ -101,7 +231,7 @@ func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	word := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":"private pending goal"}}`, time.Now().Format(time.RFC3339Nano)) + "\n"
 	write(t, file, header+task+word)
 	l.plan("one")
-	until(t, func() bool { d, _ := l.disk.Read(); return d.Counts["incomplete coverage"] > 0 })
+	until(t, func() bool { return strings.Contains(l.turns(), "turn one no verified turn") })
 	d, err := l.disk.Read()
 	must(t, err)
 	if d.Incomplete == "" || len(l.calls()) != 0 {
@@ -120,12 +250,19 @@ type interruptedTerminal int
 
 func (w interruptedTerminal) Write([]byte) (int, error) { return int(w), io.ErrClosedPipe }
 
+// localPlan sends session a's turn with a plan write in alpha, which is not opted in.
+func (l *liveWorld) localPlan(turn string) {
+	l.send("a", turn, "UserPromptSubmit", "")
+	l.send("a", turn, "PostToolUse", "@ac omit manifest "+turn)
+	l.send("a", turn, "Stop", "")
+}
+
 func TestReconnectAfterFailedTerminalWrite(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{0, 1} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			l := startLive(t, conflict)
-			l.plan("one")
+			l.localPlan("one")
 			until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
 			p := pilot{root: l.root, state: l.state, disk: l.disk}
 			if p.show(interruptedTerminal(count)) == nil {
@@ -138,7 +275,7 @@ func TestReconnectAfterFailedTerminalWrite(t *testing.T) {
 			if count == 0 {
 				want = 1
 			}
-			if strings.Count(after.String(), "Earlier goal (") != want || len(l.calls()) != 1 {
+			if strings.Count(after.String(), "Local matches") != want || len(l.calls()) != 0 {
 				t.Fatalf("reconnect after %d bytes: %q, %d calls", count, after.String(), len(l.calls()))
 			}
 		})
@@ -158,52 +295,43 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 		for k := range d.Notices {
 			id = k
 		}
-		return id != ""
+		return id != "" && strings.Contains(l.turns(), "turn one ready")
 	})
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	var out bytes.Buffer
-	l.send("a", "one", "UserPromptSubmit", "")
-	l.send("a", "one", "PostToolUse", "@ac omit manifest one")
-	l.send("a", "one", "Stop", "")
-	must(t, p.show(&out))
-	if !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "keep manifest") {
-		t.Fatal(out.String())
+	note := l.prompt("two")
+	if !strings.Contains(note, "keep manifest") || !strings.Contains(note, watch.PrivateOrigin) {
+		t.Fatal(note)
 	}
-	must(t, p.show(&out))
-	if strings.Count(out.String(), id) != 1 {
-		t.Fatal("display repeated")
+	if again := l.prompt("three"); again != "" {
+		t.Fatal("note delivered twice")
 	}
-	// AT5: rede close still closes a watcher finding.
+	// rede close still closes a watcher finding.
 	l.okW(nil, "close", id, "useful", "already settled")
 	if _, errs, code := l.run(nil, "close", id, "wrong", "again"); code != 1 || !strings.Contains(errs, "already has a verdict") {
 		t.Fatalf("a second close: %d %q", code, errs)
 	}
 	l.okW(nil, "missed", "alpha/gavel/ac7-manifest.md", ".", "prior evidence")
-	l.plan("two")
-	until(t, func() bool { d, _ := l.disk.Read(); return d.Counts["no candidate"] > 0 })
-	if n := len(l.calls()); n != 1 {
-		t.Fatalf("%d calls after unchanged goal", n)
-	}
+	until(t, func() bool { return strings.Contains(l.okW(nil, "log"), "display delay=") })
 	log := l.okW(nil, "log")
-	for _, s := range []string{"verdict=useful", "already settled", "prior evidence", "display delay="} {
+	for _, s := range []string{"verdict=useful", "already settled", "prior evidence", "status=delivered"} {
 		if !strings.Contains(log, s) {
 			t.Fatal(log)
 		}
 	}
-	if strings.Contains(l.lastInput(), "same-repo decoy") {
-		t.Fatal("own plan reached judge")
+	if n := len(l.calls()); n != 1 || strings.Contains(l.lastInput(), "same-repo decoy") {
+		t.Fatalf("%d calls, or own plan reached judge", n)
 	}
 }
+
 func TestLiveSilentOrRevoked(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"silence", "bad quote", "revoke", "late", "lost prompt hook"} {
+	for _, mode := range []string{"silence", "bad quote", "revoke", "late"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var opts []string
 			if mode == "bad quote" {
 				opts = []string{strings.Replace(conflict, "omit manifest", "unknown quote", 1)}
 			}
-			if mode == "lost prompt hook" || mode == "late" || mode == "revoke" {
+			if mode == "late" || mode == "revoke" {
 				opts = []string{conflict, "REDE_FAKE_WAIT_GATE=1"}
 			}
 			l := startLive(t, opts...)
@@ -212,20 +340,14 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 			if mode == "revoke" {
 				l.scope("alpha")
 			}
-			if mode == "lost prompt hook" {
-				write(t, filepath.Join(l.base, "synthetic.jsonl"), fmt.Sprintf(`{"type":"response_item","timestamp":"%s","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Implement"}]}}`, time.Now().Format(time.RFC3339Nano))+"\n")
-			}
 			if mode == "late" {
-				l.send("a", "two", "UserPromptSubmit", "")
-				until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Opened.IsZero() })
+				l.prompt("two")
 			}
 			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
 			until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
 			until(t, func() bool {
 				d, _ := l.disk.Read()
-				if len(d.Notices) != 0 {
-					return false
-				}
+				turns := l.turns()
 				switch mode {
 				case "revoke":
 					for _, g := range d.Compass {
@@ -233,18 +355,13 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 							return false
 						}
 					}
-					return true
-				case "late", "lost prompt hook":
-					return d.Counts["judged after close"] == 1
+					return len(d.Notices) == 0
+				case "late":
+					return strings.Contains(turns, "turn one late") && l.prompt("three") == ""
 				case "silence":
-					return d.Counts["no finding"] == 1
+					return len(d.Notices) == 0 && strings.Contains(turns, "turn one no finding")
 				}
-				for k := range d.Counts {
-					if strings.Contains(k, "quote") {
-						return true
-					}
-				}
-				return false
+				return len(d.Notices) == 0 && strings.Contains(turns, "turn one") && strings.Contains(turns, "quote")
 			})
 		})
 	}
@@ -256,41 +373,29 @@ func TestLiveClaimsAndBusyLock(t *testing.T) {
 	lock, e := store.LockEvent(time.Now())
 	must(t, e)
 	l.plan("one")
-	until(t, func() bool {
-		d, _ := l.disk.Read()
-		for k := range d.Counts {
-			if strings.Contains(k, "another rede judge call") {
-				return true
-			}
-		}
-		return false
-	})
+	until(t, func() bool { return strings.Contains(l.turns(), "another rede judge call") })
 	lock.Release()
 	l.plan("two")
 	until(t, func() bool { return l.countLog(notes.KindCallEnd) == 1 })
+	// The same turn again: its reply was seen, so it gets no second call.
 	l.plan("two")
-	l.send("a", "two", "Stop", "")
 	l.send("a", "three", "UserPromptSubmit", "")
 	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Turn == "three" })
 	if len(l.calls()) != 1 {
 		t.Fatal("duplicate call")
 	}
 }
+
+// AT2: a session is tracked while its client reports it running, and the service ends when none in the root runs.
 func TestLiveServiceLifetime(t *testing.T) {
 	t.Parallel()
 	l := startLive(t)
 	l.send("a", "1", "UserPromptSubmit", "")
 	l.send("b", "2", "UserPromptSubmit", "")
 	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 2 })
-	l.send("a", "", "SessionEnd", "")
+	l.end("a")
 	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 1 })
-	// Make b's PID generation stale, as when the client dies without a final hook.
-	must(t, l.disk.Update(func(d *watch.LiveData) error {
-		c := d.Clients["b"]
-		c.Process = strconv.Itoa(-1)
-		d.Clients["b"] = c
-		return nil
-	}))
+	l.end("b")
 	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
 }
 
@@ -317,7 +422,7 @@ func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 func TestUnscopedHookDoesNoWork(t *testing.T) {
 	t.Parallel()
 	w := newWatchWorld(t, "alpha")
-	wh := watch.Hook{Event: "SessionStart", ID: "outside", Cwd: w.root, Path: "does-not-exist"}
+	wh := watch.Hook{Event: "UserPromptSubmit", ID: "outside", Cwd: w.root, Path: "does-not-exist"}
 	b, e := json.Marshal(wh)
 	must(t, e)
 	p := pilot{root: w.root, state: w.state, disk: watch.LiveStore{Dir: filepath.Join(w.state, "watch")}}
@@ -339,7 +444,7 @@ func TestUnsafeSocketDirectory(t *testing.T) {
 func TestLiveWithdrawnGoalBeforeDisplay(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict)
-	l.plan("one")
+	l.localPlan("one")
 	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
 	write(t, filepath.Join(l.root, "plan.md"), "# No current goals\n")
 	p := pilot{root: l.root, state: l.state, disk: l.disk}
@@ -407,7 +512,7 @@ func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 			until(t, func() bool { return len(l.calls()) == 1 })
 			switch loss {
 			case "truncated":
-				write(t, filepath.Join(l.base, "synthetic.jsonl"), "")
+				write(t, l.thread("a"), "")
 			case "incomplete":
 				must(t, l.disk.Update(func(d *watch.LiveData) error { d.Incomplete = "read failed"; return nil }))
 			case "scope":
@@ -419,13 +524,11 @@ func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 				l.scope(".", "alpha")
 			}
 			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
-			until(t, func() bool {
-				d, _ := l.disk.Read()
-				return d.Counts["judged after close"] > 0 || d.Counts["incomplete"] > 0
-			})
+			until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
+			time.Sleep(time.Second)
 			d, e := l.disk.Read()
 			must(t, e)
-			if len(d.Notices) != 0 {
+			if len(d.Notices) != 0 || strings.Contains(l.turns(), "ready") {
 				t.Fatal("lost proof produced notice")
 			}
 		})
@@ -445,7 +548,6 @@ func TestStopRefreshRedactsInvalidTranscript(t *testing.T) {
 		t.Fatal("unexpected ingestion diagnostic or judge call")
 	}
 }
-
 func TestDeliverNamesTheFailedStep(t *testing.T) {
 	t.Parallel()
 	dir, e := os.MkdirTemp("/tmp", "rede-deliver-")
@@ -503,45 +605,33 @@ func TestDeliverNamesTheFailedStep(t *testing.T) {
 	}
 }
 
-func TestTimingLogSplitsAHookReply(t *testing.T) {
+// The follower logs the timing of each event it records. A paused prompt recovers and records in one transaction.
+func TestTimingLogSplitsAFollowedEvent(t *testing.T) {
 	t.Parallel()
 	l := startLive(t)
 	l.send("a", "1", "UserPromptSubmit", "")
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Turn == "1" })
 	must(t, l.disk.Pause("alpha", errors.New("test gap")))
 	l.send("a", "2", "UserPromptSubmit", "")
-	if d, e := l.disk.Read(); e != nil || l.disk.Paused() != "" || d.Clients["a"].Turn != "2" {
-		t.Fatalf("paused prompt was not recorded or left the pause: %v %q", e, l.disk.Paused())
-	}
-	must(t, l.disk.Pause("alpha", errors.New("test gap")))
-	l.send("b", "3", "SessionStart", "")
-	if d, e := l.disk.Read(); e != nil || l.disk.Paused() != "" || d.Clients["b"].Transcript == "" {
-		t.Fatalf("paused session start was not recorded or left the pause: %v %q", e, l.disk.Paused())
-	}
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Turn == "2" && l.disk.Paused() == "" })
 	path := filepath.Join(l.disk.Dir, "timings")
 	var lines []string
 	until(t, func() bool {
 		b, _ := os.ReadFile(path)
-		lines = strings.Split(strings.TrimSpace(string(b)), "\n")
-		return len(lines) >= 3 && strings.Contains(lines[len(lines)-1], "SessionStart")
-	})
-	first, second, start := lines[len(lines)-3], lines[len(lines)-2], lines[len(lines)-1]
-	if strings.Count(start, " wait ") != 1 || strings.Contains(start, "recover") {
-		t.Fatalf("paused session start line %q", start)
-	}
-	if !strings.Contains(first, `UserPromptSubmit codex session a turn "1": read `) || !strings.Contains(first, "; record wait ") || strings.Contains(first, "recover") || !strings.Contains(first, "; replied after ") {
-		t.Fatalf("first reply line %q", first)
-	}
-	// A paused prompt recovers and records in one transaction.
-	if !strings.Contains(second, `turn "2"`) || strings.Count(second, " wait ") != 1 || !strings.Contains(second, "; record wait ") || strings.Contains(second, "recover") {
-		t.Fatalf("paused reply line %q", second)
-	}
-	for _, line := range []string{first, second} {
-		if !regexp.MustCompile(`; replied after \S+, \S+ since the hook built the event$`).MatchString(line) {
-			t.Fatalf("reply line lacks the hook's own wait: %q", line)
+		lines = nil
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+			if strings.Contains(line, "UserPromptSubmit codex session a") {
+				lines = append(lines, line)
+			}
 		}
+		return len(lines) >= 2
+	})
+	first, second := lines[0], lines[1]
+	if !strings.Contains(first, `turn "1": follow; record wait `) || strings.Contains(first, "recover") || !strings.Contains(first, "; done after ") {
+		t.Fatalf("first line %q", first)
 	}
-	if l.disk.Paused() != "" {
-		t.Fatal("paused prompt left the pause")
+	if !strings.Contains(second, `turn "2"`) || strings.Count(second, " wait ") != 1 || !strings.Contains(second, "; record wait ") {
+		t.Fatalf("paused line %q", second)
 	}
 	if st, e := os.Stat(path); e != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("timing log mode: %v %v", st, e)
@@ -567,41 +657,6 @@ func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
 		if len(line) > 1024 {
 			t.Fatalf("line of %d bytes", len(line))
 		}
-	}
-}
-
-// A record the service cannot make is answered with the failure byte, after the service pauses.
-func TestServiceRefusesAnUnrecordedEvent(t *testing.T) {
-	t.Parallel()
-	l := startLive(t)
-	l.send("a", "1", "UserPromptSubmit", "")
-	// The event must postdate the prompt's write fence, yet be built well before accept.
-	time.Sleep(700 * time.Millisecond)
-	h := watch.Hook{ID: "a", Turn: "1", Cwd: filepath.Join(l.root, "alpha"), Path: filepath.Join(l.base, "synthetic.jsonl"), Event: "PostToolUse", Tool: "apply_patch", ToolID: "bad", Input: json.RawMessage(`7`), Output: json.RawMessage(`7`)}
-	c, e := net.DialTimeout("unix", l.socket, time.Second)
-	must(t, e)
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
-	var answer [1]byte
-	_, e = io.ReadFull(c, answer[:])
-	must(t, e)
-	// The hook built this event 400 ms ago, so its timing line must count that wait.
-	must(t, json.NewEncoder(c).Encode(watch.Signal{Hook: h, Client: "codex", PID: l.pid, Process: l.stamp, At: time.Now().Add(-400 * time.Millisecond)}))
-	_, e = io.ReadFull(c, answer[:])
-	must(t, e)
-	if answer[0] != 0 || !strings.Contains(l.disk.Paused(), "unreadable patch hook") {
-		t.Fatalf("got answer %d, pause %q", answer[0], l.disk.Paused())
-	}
-	// The service replies before it logs, so wait for the line.
-	refusal := regexp.MustCompile(`PostToolUse codex session a .*; refused after \S+, (\S+) since the hook built the event`)
-	var m []string
-	until(t, func() bool {
-		b, _ := os.ReadFile(filepath.Join(l.disk.Dir, "timings"))
-		m = refusal.FindStringSubmatch(string(b))
-		return m != nil
-	})
-	if d, e := time.ParseDuration(m[1]); e != nil || d < 400*time.Millisecond {
-		t.Fatalf("refusal line counts %s since the hook built the event", m[1])
 	}
 }
 
@@ -671,9 +726,7 @@ func TestHookRefusalWarnsOnce(t *testing.T) {
 func TestPlanStopOutsideOptInStaysLocal(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict)
-	l.send("a", "one", "UserPromptSubmit", "")
-	l.send("a", "one", "PostToolUse", "@ac omit manifest one")
-	l.send("a", "one", "Stop", "")
+	l.localPlan("one")
 	until(t, func() bool { d, err := l.disk.Read(); return err == nil && len(d.Notices) > 0 })
 	p := pilot{root: l.root, state: l.state, disk: l.disk}
 	var terminal bytes.Buffer

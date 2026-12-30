@@ -81,18 +81,23 @@ on a choice that session faces. It stays read-only and advisory. `plan.md` track
   that every quote in the answer exists.
 - Delivery: a note goes to an inbox under the session ID. The note tells the agent to show it and wait
   before acting on the user's choice. A note ready only after the user replies is late.
-  - Claude Code: rede ships as a plugin whose MCP channel child sends the note as a
-    `notifications/claude/channel` message, under the `experimental["claude/channel"]` capability.
-    During the research preview a self-built plugin needs the
-    `--dangerously-load-development-channels` flag at each launch, set once in a shell alias.
-  - Codex: rede calls `thread/inject_items` on the shared app server. It adds the note to the
-    session's model-visible history without starting a turn. `turn/start` and `turn/steer` are not
-    used, since they would look like user input.
+  - Claude Code: rede writes the note as one JSON line to the session's inbox socket, the one
+    cross-session messaging uses; its path is in the session's per-process file. An idle session
+    starts a turn with it; a busy one runs it when the current turn ends. Claude labels it as a
+    message from another session, never as the user's input or approval. Channels are not used:
+    with telemetry off, the client fetches no feature flags and ignores the channel flag.
+  - Codex: rede calls `thread/inject_items` on the shared app server, over its WebSocket Unix
+    socket. It adds the note to the session's model-visible history without starting a turn; the
+    model shows it on the next turn, or at the end of a running one. `turn/start` and `turn/steer`
+    are not used, since they would look like user input. A TUI that runs its own app server, such
+    as one started with `-c` overrides, is out of reach.
   - Both interfaces are written by hand, with no new libraries.
 - Opt-in: every interactive session.
 - Service: one per user, held by an exclusive, non-blocking lock on one file; the kernel frees it if
-  the service crashes. Each session's rede child, the Claude channel child or a Codex MCP entry,
-  stays connected for the session's life and starts the service when it cannot connect. The service
+  the service crashes. Each session's rede child, a plain MCP server entry in each client's
+  configuration, stays connected for the session's life and starts the service when it cannot connect. The
+  installer adds both entries, each with its client's own command. A Codex child gets no thread ID; the
+  service finds threads through the daemon. The service
   stops after a short grace period with no child connected, and closes its socket before it frees
   the lock.
 - Privacy: the install grant covers reading and judging every session under the root. Before a write
@@ -129,11 +134,6 @@ on a choice that session faces. It stays read-only and advisory. `plan.md` track
 
 ### Open Questions
 
-- Does a channel note wake an idle Claude session?
-- Does `thread/inject_items` work on a session that another client has loaded, and does the
-  terminal show the note?
-- Does Codex keep its MCP child running for the whole session?
-- Can a self-built plugin be allowlisted for `--channels` on an individual plan?
 - Does `rede watch` stay, now that every session gets its own notes?
 - How soon is soon enough for each kind of finding?
 - If two sessions react to each other's notes, does reviewing each original observation
@@ -278,13 +278,14 @@ other entry. Each part is staged in a hidden folder and published by one rename 
 passes; a stage that an interrupted setup left is removed after an hour. Decline or EOF skips setup and
 continues hook registration. An approved setup failure exits nonzero and hook registration reports its
 result separately.
-Client trust, disabled hooks and sign-in remain under the user's control.
+Client trust, disabled hooks and sign-in remain under the user's control. Of the five events, the
+watcher uses only the prompt; the others stay registered until the installer removes them.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.
 Alternatively, the scope file may hold a single `allRoot` with the chosen directory's canonical
 absolute path. A different root cannot use this grant. Repo identities are relative Git work-tree
-roots, including `.` for the chosen directory's own repository. Each session belongs to the
-innermost work tree that contains it. Live indexing and replay discover later repositories
+roots, including `.` for the chosen directory's own repository. Each message belongs to the
+innermost work tree that contains its own folder. Live indexing and replay discover later repositories
 and their eligible historical sessions. Discovery skips directory links. Changing scope
 rechecks evidence before a judge call.
 
@@ -304,9 +305,42 @@ locally matched excerpts with their sources, including on ordinary statements. T
 is 30 calls. One decision gets at most one call under the common
 call ledger and budget. A note needs exact quotes from the decision and its source.
 
-The hook records its event in a private queue. The watcher indexes and judges in the
-background. A prompt reads a small receipt for its client and session. It does not open
-the embedding index. `rede opt-in PATH` selects a Git work tree for both clients and
+The service finds each session itself, keyed by its session ID. It follows each Claude
+transcript whose header shows the `cli` entrypoint and no sidechain, and each Codex rollout
+from a client the user types in. It leaves out `-p` runs, subagents and `exec` review runs.
+A Claude session runs while its session file names a live process with the recorded start
+time. A Codex session runs while its writer lock exists and is held, and its rollout's header
+shows a client the user types in. The service watches the transcripts of running sessions, whatever
+their age, and those changed in the last hour, each allowed Claude project folder, and the folders where
+session files, rollouts and writer locks appear, with the system's file events. It rescans
+every 30 s for what they miss.
+
+Each new complete line becomes the event a hook once gave: a prompt, a successful write, or
+a turn end with the final reply. Claude's turn ends at its `turn_duration` record; Codex's at
+`task_complete`. A Codex write is a completed `FileChange` item. The service saves its place
+in a transcript only after complete lines. It reads a transcript
+again from its start when the file is replaced or shorter, or when its header or the bytes
+before its place changed. Reading stops before a line that is not a valid record or lacks a
+required field, and the service logs it. An event the store fails to record pauses
+observation, as a failed hook did; the next prompt recovers from the transcripts. A saved
+place keeps no reply text or write input from a folder outside the allowed repositories, and
+a narrower grant removes what it no longer admits at the next scan. A turn that ended before the service's first scan after it started is history and
+gets no judge call. A turn end is recorded, with its event, in its session's receipt before
+it is judged, so a restart judges a recorded turn once. A call whose start is in the ledger
+is never made again. A session record ends when its client no longer reports it running and
+no judgement is in flight. The service ends when no running session started in, or last
+worked in, an allowed repository.
+
+Each message counts for the repository its own line names: Claude's per-line folder and
+Codex's turn folder. A write from an allowed folder counts for the repository of the written
+path. The folder a
+session started in decides nothing else. A Codex turn's lines wait for its folder; a turn
+that ends with none counts for no repository.
+
+Only the prompt hook is used. It decides by its own current folder, reads a small receipt
+for its client and session, and starts a stopped service. It records no prompt, since the
+service reads it from the transcript, and it does not open the embedding index. Every other
+hook payload changes nothing. `rede opt-in PATH` selects a Git work tree for both clients and
 `rede opt-out PATH` clears it. On the next prompt a ready citation enters
 `hookSpecificOutput.additionalContext` with the marker `[rede private-origin]`. The
 agent shows the finding and waits for the user before acting. The prompt's arrival
@@ -315,7 +349,7 @@ sets the deadline. A late note cannot enter a later prompt. Other repositories u
 the turn status without requiring the user to read the note.
 
 Each verified Claude write or Codex turn can open one decision. The service
-remembers that identity across restart. A late Claude write hook adds evidence
+remembers that identity across restart. A late Claude write event adds evidence
 for a future stop. It cannot close an open decision. A refresh that started
 before a new stop must read the current state again before publishing.
 Codex must supply its turn folder before the final reply. A goal that arrives
@@ -326,15 +360,15 @@ reply key remains in the bounded store to prevent another call on replay.
 The service finds Claude sessions started in subfolders of allowed repositories.
 It checks required record fields before advancing a transcript checkpoint. When a
 transcript changes, the service discards versions that relied on the replaced evidence.
-The final reply anchors the stop, so input that arrives before hook processing can
+The final reply anchors the stop, so input that arrives before the stop is processed can
 still close it. Claude must mark its reply as ending the turn. A terminal write
 that sends zero bytes releases its repeat key. Reconnect can display the question
 while its evidence is still allowed and the decision is open. A partial write counts
 as offered. A stop for an earlier turn leaves the current write pending.
 At a Claude plan stop the watcher reads the current transcript in order, starting
-with no edit base. It keeps each write hook's tool ID, path and input hash until
-the stop. Each hook needs a matching input and result. The last successful plan
-write in transcript order must match a hook and precede the turn's final reply. A user message,
+with no edit base. It keeps each write event's tool ID, path and input hash until
+the stop. Each event needs a matching input and result. The last successful plan
+write in transcript order must match an event and precede the turn's final reply. A user message,
 including an attachment beside a tool result, closes the decision. Each result
 has its own identity and order, including results with the same timestamp. The
 result time sets the cutoff for earlier goals. Catch-up reads draft versions only

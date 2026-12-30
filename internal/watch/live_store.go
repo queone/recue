@@ -56,6 +56,7 @@ type Client struct {
 	WriteFence                              time.Time               `json:",omitzero"`
 	Writes                                  map[string]pendingWrite `json:",omitempty"`
 	Boundary                                TranscriptBoundary
+	Source                                  string `json:",omitempty"` // the file that showed the session running
 	WriteHash                               string
 	LastSignal                              time.Time
 	Repo, Transcript, Client, Turn, Process string
@@ -129,6 +130,7 @@ type LiveData struct {
 	SourceHashes map[string]string
 	Positions    map[string]int64
 	Clients      map[string]Client
+	Follow       map[string]FollowPoint `json:",omitempty"` // how far each transcript was followed
 	Claims       map[string]time.Time
 	Stops        map[string]LiveStop
 	Notices      map[string]Notice
@@ -139,7 +141,7 @@ type LiveData struct {
 }
 
 func freshLive() LiveData {
-	return LiveData{Schema: 1, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
+	return LiveData{Schema: 1, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Follow: map[string]FollowPoint{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
 }
 
 // StartPilot checks the old generation under the same lock that replaces it.

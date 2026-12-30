@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.12.0 | Follow Claude and Codex sessions from their transcripts, without hooks (AC12) |
 | 0.11.0 | Retire the release-notes tool; rede close keeps watcher findings (AC11) |
 | 0.10.1 | Retire the Python setup and old hook formats |
 | 0.10.0 | AC10: show a cited finding from another session before the agent acts |

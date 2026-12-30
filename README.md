@@ -80,7 +80,9 @@ Use `rede opt-out .` to return to local matching. In a private terminal, `rede w
 shows source excerpts matched locally for folders outside the opt-in. Record feedback with
 `rede close W-ID useful|wrong|late REASON`.
 
-The installer registers the five watcher events in each client's user hooks. To remove them,
+The watcher finds each running session and reads its transcript as it is written. Of the
+five watcher events the installer registers in each client's user hooks, it uses only the
+prompt, to collect a ready note. To remove them,
 delete only the command entries that invoke `rede hook claude` or `rede hook codex` from
 the files named by the installer. Keep other hooks in the same event. The private live store
 retains current plan ideas and 30 days of messages and versions within 256 MiB.
@@ -120,10 +122,10 @@ Commands
     Enable or clear in-session findings for this Git work tree.
 
   hook claude|codex
-    Record a client event. A prompt in an opted-in folder can collect a ready note.
+    Take a client hook. Only a prompt is used; it can collect a ready note.
 
   watch-service
-    Serve live hooks until the last client exits. Hooks normally start this service.
+    Follow each running session's transcript. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan under the root.
@@ -134,7 +136,7 @@ Commands
 
   log
     Print the ledger's call, refusal and spend totals, old release calls included,
-    and tracked sessions by client.
+    tracked sessions by client, and each running session by client and session ID.
     Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]

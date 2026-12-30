@@ -22,6 +22,7 @@ type turnReceipt struct {
 	Stop, Prompt, Ready                                    time.Time
 	Note                                                   string
 	Sources                                                []string
+	Event                                                  *watch.Signal `json:",omitempty"` // the turn end, until it is judged
 }
 
 func privateJSON(path string, v any) error {
@@ -125,20 +126,13 @@ func turnKey(sig watch.Signal) string {
 	}
 	return sig.At.Format(time.RFC3339Nano)
 }
+
+// recordHook takes a prompt hook's payload. It collects the session's ready note and records only what became
+// of that note: the follower, not the hook, records the prompt.
 func (p pilot) recordHook(sig watch.Signal, scope watch.Scope) (string, error) {
 	repo := scope.RepoOf(p.root, sig.Hook.Cwd)
-	if !scope.Allows(repo) || !scope.Allows(sig.Writer) {
+	if sig.Hook.Event != "UserPromptSubmit" || !scope.Allows(repo) {
 		return "", nil
-	}
-	if sig.Hook.Event == "Stop" && sig.Hook.Turn == "" {
-		// Claude supplies no turn ID. A retry over the same transcript boundary
-		// identifies the same completed reply.
-		if st, err := os.Stat(sig.Hook.Path); err == nil {
-			sig.Receipt = notes.RootKey(fmt.Sprintf("%s/%d/%s", sig.Hook.ID, st.Size(), sig.Hook.Last))
-		}
-	}
-	if sig.Hook.Event != "Stop" && sig.Hook.Event != "UserPromptSubmit" {
-		return "", p.enqueue(sig)
 	}
 	return p.acceptTurn(sig, scope, repo)
 }
@@ -146,42 +140,29 @@ func (p pilot) recordHook(sig watch.Signal, scope watch.Scope) (string, error) {
 func (p pilot) acceptTurn(sig watch.Signal, scope watch.Scope, repo string) (string, error) {
 	var context string
 	err := p.receipt(sig.Client, sig.Hook.ID, func(r *turnReceipt) error {
-		switch sig.Hook.Event {
-		case "Stop":
-			key := turnKey(sig)
-			if key == r.Key || !sig.At.After(r.Stop) {
-				return errUnchanged
-			}
-			if err := p.enqueue(sig); err != nil {
-				return err
-			}
-			*r = turnReceipt{PromptTurn: r.PromptTurn, Client: sig.Client, Session: sig.Hook.ID, Repo: repo, Key: key, Stop: sig.At, Prompt: r.Prompt, Status: "pending"}
-		case "UserPromptSubmit":
-			if !sig.At.After(r.Prompt) || sig.Hook.Turn != "" && (sig.Hook.Turn == r.PromptTurn || sig.Hook.Turn == r.Key) {
-				return errUnchanged
-			}
-			if r.Session == "" {
-				r.Client, r.Session, r.Repo = sig.Client, sig.Hook.ID, repo
-			}
-			r.PromptTurn = sig.Hook.Turn
-			r.Prompt = sig.At
-			if r.Status == "ready" && sig.At.After(r.Stop) {
-				if r.Ready.After(sig.At) {
-					r.Status = "late"
-				} else if r.Repo == repo && sig.At.Sub(r.Stop) < watch.Retention && p.opted(repo) && scope.Allows(repo) && allowedSources(scope, r.Sources) && p.disk.Paused() == "" {
-					context = r.Note
-					r.Status = "delivered"
-				} else {
-					r.Status = "closed"
-				}
-				sig.Notice, sig.Outcome = r.Notice, r.Status
-				r.Note = ""
-			}
-			return p.enqueue(sig)
-		default:
+		if sig.Hook.Event != "UserPromptSubmit" || !sig.At.After(r.Prompt) || sig.Hook.Turn != "" && (sig.Hook.Turn == r.PromptTurn || sig.Hook.Turn == r.Key) {
 			return errUnchanged
 		}
-		return nil
+		if r.Session == "" {
+			r.Client, r.Session, r.Repo = sig.Client, sig.Hook.ID, repo
+		}
+		r.PromptTurn = sig.Hook.Turn
+		r.Prompt = sig.At
+		if r.Status != "ready" || !sig.At.After(r.Stop) {
+			return nil
+		}
+		if r.Ready.After(sig.At) {
+			r.Status = "late"
+		} else if r.Repo == repo && sig.At.Sub(r.Stop) < watch.Retention && p.opted(repo) && scope.Allows(repo) && allowedSources(scope, r.Sources) && p.disk.Paused() == "" {
+			context = r.Note
+			r.Status = "delivered"
+		} else {
+			r.Status = "closed"
+		}
+		sig.Notice, sig.Outcome = r.Notice, r.Status
+		r.Note = ""
+		sig.Hook.Event = promptOutcome
+		return p.enqueue(sig)
 	})
 	if errors.Is(err, errUnchanged) {
 		err = nil

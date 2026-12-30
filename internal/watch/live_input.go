@@ -134,18 +134,26 @@ func allowedClaudeFolder(root, name string, scope Scope) bool {
 	return false
 }
 
-func liveFiles(claude, codex, root string, scope Scope, known map[string]bool) ([]string, error) {
-	var paths []string
+// claudeFolderMatch reports whether a Claude project folder's name is one liveFiles lists: a source's own
+// folder, or one nested under it.
+func claudeFolderMatch(root string, scope Scope) func(name string) bool {
 	allowedDirs := map[string]bool{}
 	var nestedPrefixes []string
 	for _, repo := range scope.Sources {
-		p := filepath.Join(root, repo)
-		name := claudeDirName(p)
+		name := claudeDirName(filepath.Join(root, repo))
 		allowedDirs[name] = true
 		if repo != "." || scope.AllRoot != "" {
 			nestedPrefixes = append(nestedPrefixes, name+"-")
 		}
 	}
+	return func(name string) bool {
+		return allowedDirs[name] || slices.ContainsFunc(nestedPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+	}
+}
+
+func liveFiles(claude, codex, root string, scope Scope, known map[string]bool) ([]string, error) {
+	var paths []string
+	listed := claudeFolderMatch(root, scope)
 	for _, dir := range []string{filepath.Join(claude, "projects"), filepath.Join(codex, "sessions")} {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			continue
@@ -158,10 +166,8 @@ func liveFiles(claude, codex, root string, scope Scope, known map[string]bool) (
 				return err
 			}
 			if d.IsDir() {
-				if dir == filepath.Join(claude, "projects") && filepath.Dir(path) == dir && !allowedDirs[d.Name()] {
-					if !slices.ContainsFunc(nestedPrefixes, func(prefix string) bool { return strings.HasPrefix(d.Name(), prefix) }) {
-						return filepath.SkipDir
-					}
+				if dir == filepath.Join(claude, "projects") && filepath.Dir(path) == dir && !listed(d.Name()) {
+					return filepath.SkipDir
 				}
 				if filepath.Base(d.Name()) == "subagents" {
 					return filepath.SkipDir
@@ -233,80 +239,30 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 			continue
 		}
 		// Include the session ID in the checkpoint. A replaced file never inherits another session's offset.
-		client, id, cwd, e := Identity(path)
+		client, id, launch, e := Identity(path)
 		if e != nil {
 			if unadmitted() {
 				continue
 			}
 			return d, fmt.Errorf("%s: %w", filepath.Base(path), e)
 		}
-		repo := scope.RepoOf(root, cwd)
-		if client == "" || !scope.Allows(repo) {
+		if client == "" {
 			continue
 		}
-		key := repo + "\x00" + id
-		pos := d.Positions[key]
-		cursor := goalCursor{}
-		if _, checked := d.SourceTurns[key]; client == "codex" && !checked && pos != 0 {
-			// Old checkpoints did not prove a Codex goal's turn directory.
-			pos = 0
-			d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Kind == KindMessage && e.Session == id && e.Repo == repo })
+		// Each line counts for the repository its own folder names, so one transcript can feed several.
+		repos, waiting, e := sourceRepos(&d, path, client, id, launch, root, scope)
+		if e != nil {
+			return d, fmt.Errorf("%s: %w", filepath.Base(path), e)
 		}
-		if pos > 0 {
-			cursor = goalCursor{d.SourceDirs[key], d.SourceTurns[key]}
-		}
-		end, hash, items, e := readGoals(path, client, repo, id, pos, d.SourceHashes[key], since, MaxChunks()-len(additions), root, &cursor, scope)
-		replaced := errors.Is(e, errPrefixChanged)
-		if replaced {
-			d.Compass = slices.DeleteFunc(d.Compass, func(item Entry) bool { return item.Repo == repo && item.Session == id })
-			pos = 0
-			cursor = goalCursor{}
-			end, hash, items, e = readGoals(path, client, repo, id, 0, "", since, MaxChunks()-len(additions), root, &cursor, scope)
-		}
-		if errors.Is(e, errAwaitFolder) {
+		if waiting {
 			d.Incomplete = errAwaitFolder.Error()
-		} else if e != nil {
-			return d, fmt.Errorf("%s: %w", repo, e)
 		}
-		if end > pos || replaced {
-			var users []Entry
-			for _, e := range d.Compass {
-				if e.Session == id && e.Repo == repo {
-					users = append(users, e)
-				}
-			}
-			users = append(users, items...)
-			agents, err := conversation(path, client, repo, id, root, scope, end, hash, since, users)
-			if err != nil {
+		for _, repo := range repos {
+			var err error
+			if additions, err = d.refreshSource(path, client, id, repo, root, scope, since, now, additions); err != nil {
 				return d, err
 			}
-			d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Session == id && e.Repo == repo })
-			d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool { return e.Session == id && e.Repo == repo })
-			d.TrailEntries = append(d.TrailEntries, agents...)
-			items = users
 		}
-		var versions []Version
-		if end > pos {
-			versions, e = checkpointTrail(path, root, repo, id, since, end, hash, scope)
-			if e != nil {
-				return d, e
-			}
-		}
-		if replaced {
-			d.invalidateTranscript(root, repo, id, now, versions)
-			if d.Replaced == nil {
-				d.Replaced = map[string]bool{}
-			}
-			d.Replaced[key] = true
-		}
-		if len(versions) > 0 {
-			d.MergeTrail(versions)
-		}
-		d.SourcePaths[key] = path
-		d.SourceHashes[key] = hash
-		d.Positions[key] = end
-		d.SourceDirs[key], d.SourceTurns[key] = cursor.dir, cursor.turn
-		additions = append(additions, items...)
 	}
 	// Read each current plan and replace its previous active wording. Preserve the first
 	// observation time of an unchanged idea across refreshes.
@@ -376,6 +332,179 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 	}
 	err = vectorize(&d, emb)
 	return d, err
+}
+
+// refreshSource reads the lines of one transcript that count for repo. A source is a repository and a session.
+func (d *LiveData) refreshSource(path, client, id, repo, root string, scope Scope, since, now time.Time, additions []Entry) ([]Entry, error) {
+	key := repo + "\x00" + id
+	pos := d.Positions[key]
+	cursor := goalCursor{}
+	if _, checked := d.SourceTurns[key]; client == "codex" && !checked && pos != 0 {
+		// Old checkpoints did not prove a Codex goal's turn directory.
+		pos = 0
+		d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Kind == KindMessage && e.Session == id && e.Repo == repo })
+	}
+	if pos > 0 {
+		cursor = goalCursor{d.SourceDirs[key], d.SourceTurns[key]}
+	}
+	end, hash, items, e := readGoals(path, client, repo, id, pos, d.SourceHashes[key], since, MaxChunks()-len(additions), root, &cursor, scope)
+	replaced := errors.Is(e, errPrefixChanged)
+	if replaced {
+		d.Compass = slices.DeleteFunc(d.Compass, func(item Entry) bool { return item.Repo == repo && item.Session == id })
+		pos = 0
+		cursor = goalCursor{}
+		end, hash, items, e = readGoals(path, client, repo, id, 0, "", since, MaxChunks()-len(additions), root, &cursor, scope)
+	}
+	if errors.Is(e, errAwaitFolder) {
+		d.Incomplete = errAwaitFolder.Error()
+	} else if e != nil {
+		return additions, fmt.Errorf("%s: %w", repo, e)
+	}
+	if end > pos || replaced {
+		var users []Entry
+		for _, e := range d.Compass {
+			if e.Session == id && e.Repo == repo {
+				users = append(users, e)
+			}
+		}
+		users = append(users, items...)
+		agents, err := conversation(path, client, repo, id, root, scope, end, hash, since, users)
+		if err != nil {
+			return additions, err
+		}
+		d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Session == id && e.Repo == repo })
+		d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool { return e.Session == id && e.Repo == repo })
+		d.TrailEntries = append(d.TrailEntries, agents...)
+		items = users
+	}
+	var versions []Version
+	if end > pos {
+		versions, e = checkpointTrail(path, root, repo, id, since, end, hash, scope)
+		if e != nil {
+			return additions, e
+		}
+	}
+	if replaced {
+		d.invalidateTranscript(root, repo, id, now, versions)
+		if d.Replaced == nil {
+			d.Replaced = map[string]bool{}
+		}
+		d.Replaced[key] = true
+	}
+	if len(versions) > 0 {
+		d.MergeTrail(versions)
+	}
+	d.SourcePaths[key] = path
+	d.SourceHashes[key] = hash
+	d.Positions[key] = end
+	d.SourceDirs[key], d.SourceTurns[key] = cursor.dir, cursor.turn
+	additions = append(additions, items...)
+	return additions, nil
+}
+
+// sourceRepos lists the allowed repositories that a transcript's lines name: Claude's per-line folder and
+// Codex's turn folder. Lines read before are known from the saved sources; only newer lines are read. waiting
+// is true while a Codex turn's user words wait for its folder. A transcript that names an allowed repository,
+// or started in one, with a line rede cannot read leaves coverage incomplete.
+func sourceRepos(d *LiveData, path, client, id, launch, root string, scope Scope) (repos []string, waiting bool, err error) {
+	found := map[string]bool{}
+	from, first := int64(-1), ""
+	for key, p := range d.SourcePaths {
+		repo, session, _ := strings.Cut(key, "\x00")
+		if p != path || session != id || !scope.Allows(repo) {
+			continue
+		}
+		found[repo] = true
+		if pos := d.Positions[key]; from < 0 || pos < from {
+			from, first = pos, key
+		}
+	}
+	// A replaced transcript is read again from its start, so it can name new repositories.
+	if from < 0 || from > 0 && !confirmedSource(path, from, d.SourceHashes[first]) {
+		from = 0
+	}
+	repoOf := map[string]string{}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if _, err = f.Seek(from, io.SeekStart); err != nil {
+		return nil, false, err
+	}
+	var bad error
+	opened, folder, words := false, false, false
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		parsed, err := parseRecord(line)
+		if err != nil {
+			bad = errors.New("invalid transcript record")
+			continue
+		}
+		if missing := parsed.missing(); missing != "" {
+			bad = fmt.Errorf("record missing %s", missing)
+			continue
+		}
+		var rec struct {
+			Type, Cwd   string
+			SessionID   string `json:"sessionId"`
+			IsSidechain bool   `json:"isSidechain"`
+			Payload     struct{ Cwd string }
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		if client == "codex" {
+			if turn, marker := turnMarker(parsed, line); marker && parsed.Type == "event_msg" && turn != "" {
+				opened, folder, words = true, false, false
+			}
+			if codexTaskEnded(parsed, line) {
+				opened = false
+			}
+			if codexUserText(parsed) != "" {
+				words = true
+			}
+		}
+		cwd := ""
+		switch {
+		case client == "claude" && (rec.Type == "user" || rec.Type == "assistant") && rec.SessionID == id && !rec.IsSidechain:
+			cwd = rec.Cwd
+		case client == "codex" && rec.Type == "turn_context":
+			cwd = rec.Payload.Cwd
+			folder = true
+		}
+		if !filepath.IsAbs(cwd) {
+			continue
+		}
+		repo, ok := repoOf[cwd]
+		if !ok {
+			repo = scope.RepoOf(root, cwd)
+			repoOf[cwd] = repo
+		}
+		if scope.Allows(repo) {
+			found[repo] = true
+		}
+	}
+	repos = make([]string, 0, len(found))
+	for repo := range found {
+		repos = append(repos, repo)
+	}
+	slices.Sort(repos)
+	ours := len(repos) > 0 || filepath.IsAbs(launch) && scope.Allows(scope.RepoOf(root, launch))
+	if bad != nil && ours {
+		return nil, false, bad
+	}
+	return repos, ours && opened && !folder && words, nil
 }
 
 var errPrefixChanged = errors.New("confirmed transcript prefix changed")
@@ -467,7 +596,7 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 		digest.Write(line)
 		offset += int64(len(line))
 		if client == "codex" && rec.Type == "session_meta" {
-			if rec.Payload == nil || rec.Payload.ID != id || !interactiveCodex(rec.Payload) || scope.RepoOf(root, rec.Payload.Cwd) != repo {
+			if rec.Payload == nil || rec.Payload.ID != id || !interactiveCodex(rec.Payload) {
 				return offset, "", nil, errors.New("transcript identity changed")
 			}
 			*cursor = goalCursor{}
@@ -697,7 +826,7 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 			return nil, errors.New("invalid transcript record")
 		}
 		if r.Type == "session_meta" {
-			codex = r.Payload != nil && r.Payload.ID == id && interactiveCodex(r.Payload) && scope.RepoOf(root, r.Payload.Cwd) == repo
+			codex = r.Payload != nil && r.Payload.ID == id && interactiveCodex(r.Payload)
 			turn, cwd = "", ""
 			continue
 		}
@@ -719,7 +848,7 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 				turn, cwd = "", ""
 			}
 			if r.Type == "event_msg" && turn != "" && cwd != "" {
-				t.versions = append(t.versions, s.patchResult(line, cwd, turn, repo, id, r.Timestamp)...)
+				t.versions = append(t.versions, s.patchResult(line, cwd, turn, scope.RepoOf(root, cwd), id, r.Timestamp)...)
 			}
 			continue
 		}
@@ -729,15 +858,19 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 		if r.IsSidechain || !s.inSource(r, repo, id) {
 			continue
 		}
+		known := len(t.versions)
 		s.step(r, &t)
 		t.messages = nil
+		// A write counts for a source only when its own line names that repository.
+		for i := known; i < len(t.versions); i++ {
+			t.versions[i].Writer = scope.RepoOf(root, r.Cwd)
+		}
 	}
 	s.endTurn(&t)
 	var versions []Version
 	for _, v := range t.versions {
 		_, safe := planPath(root, root, v.AC, repo, scope)
-		if safe && v.Rebuilt && len(v.Text) <= MaxACBytes && !v.Time.Before(since) {
-			v.Writer = repo
+		if safe && v.Writer == repo && v.Rebuilt && len(v.Text) <= MaxACBytes && !v.Time.Before(since) {
 			versions = append(versions, v)
 		}
 	}

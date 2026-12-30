@@ -49,41 +49,22 @@ func (p pilot) scope() (watch.Scope, error) {
 	}
 	return scope, err
 }
-func procInfo(pid int) (parent int, name, stamp string) {
-	out, e := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "ppid=,lstart=,comm=").Output()
-	if e != nil {
-		return
-	}
-	fields := strings.Fields(string(out))
-	if len(fields) < 7 {
-		return
-	}
-	parent, _ = strconv.Atoi(fields[0])
-	stamp = strings.Join(fields[1:6], " ")
-	name = filepath.Base(strings.Join(fields[6:], " "))
-	return
-}
-func clientProcess(client string) (int, string) {
-	for pid := os.Getppid(); pid > 1; {
-		parent, name, stamp := procInfo(pid)
-		if name == client || strings.HasPrefix(name, client+"-") {
-			return pid, stamp
+
+// running reports whether a session's client reports it as running.
+func (p pilot) running(id string) bool {
+	for _, run := range watch.RunningSessions(p.claudeHome, p.codexHome) {
+		if run.ID == id {
+			return true
 		}
-		if parent == pid {
-			break
-		}
-		pid = parent
 	}
-	return 0, ""
-}
-func alive(c watch.Client) bool {
-	if c.PID < 2 || c.Process == "" {
-		return false
-	}
-	_, _, stamp := procInfo(c.PID)
-	return stamp == c.Process
+	return false
 }
 
+// promptOutcome is the event a prompt hook queues to record what became of a ready note.
+const promptOutcome = "PromptOutcome"
+
+// hook takes a client's hook payload. Only the prompt hook is used: it decides by its own current folder,
+// collects a ready note and starts a stopped service. The service follows each transcript itself.
 func (p pilot) hook(client string, reader io.Reader, output ...io.Writer) error {
 	arrived := time.Now()
 	if client != "claude" && client != "codex" {
@@ -100,19 +81,11 @@ func (p pilot) hook(client string, reader io.Reader, output ...io.Writer) error 
 	if e = json.NewDecoder(io.LimitReader(reader, 8<<20)).Decode(&h); e != nil {
 		return e
 	}
-	if !scope.Allows(scope.RepoOf(p.root, h.Cwd)) || h.ID == "" || h.Nested || h.Remote {
+	repo := scope.RepoOf(p.root, h.Cwd)
+	if h.Event != "UserPromptSubmit" || !scope.Allows(repo) || h.ID == "" || h.Nested || h.Remote {
 		return nil
 	}
-	pid, stamp := clientProcess(client)
-	if pid == 0 {
-		return nil
-	}
-	c, id, cwd, identityErr := watch.Identity(h.Path)
-	if identityErr != nil || c != client || id != h.ID || !scope.Allows(scope.RepoOf(p.root, cwd)) {
-		// A later hook can admit the session after its header is available.
-		return nil
-	}
-	sig := watch.Signal{Hook: h, Writer: scope.RepoOf(p.root, cwd), Client: client, PID: pid, Process: stamp, At: arrived}
+	sig := watch.Signal{Hook: h, Writer: repo, Client: client, At: arrived}
 	if err := privateEndpoint(p.socket); err != nil {
 		return err
 	}
@@ -315,12 +288,13 @@ func (p pilot) serve() error {
 		return e
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	_ = os.Remove(p.socket)
-	listener, e := net.ListenUnix("unix", &net.UnixAddr{Name: p.socket, Net: "unix"})
+	// The owner file names the service's process, for whoever must stop it.
+	if e = f.Truncate(0); e == nil {
+		_, e = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+	}
 	if e != nil {
 		return e
 	}
-	defer listener.Close()
 	r := runner{pilot: p}
 	log := timingLog{path: filepath.Join(p.disk.Dir, "timings")}
 	// traced gives a copy of the store that logs each slow transaction under step.
@@ -333,25 +307,37 @@ func (p pilot) serve() error {
 		}
 		return d
 	}
-	// A previous process's open stops cannot be used to publish a result.
+	// A previous process's open stops cannot be used to publish a result. Its session records, the hook-made
+	// ones of v0.11.0 included, end here; the follower makes each again from its transcript.
 	if e = traced("startup").Update(func(d *watch.LiveData) error {
 		if err := d.StartPilot(); err != nil {
 			return err
 		}
-		for id, c := range d.Clients {
+		for id := range d.Clients {
 			d.End(id, time.Now())
-			if alive(c) {
-				c.Pending = ""
-				c.WriteHash = ""
-				c.Writes = nil
-				c.Opened = time.Time{}
-				d.Clients[id] = c
-			}
 		}
 		return nil
 	}); e != nil {
 		return e
 	}
+	if e = p.requeuePending(); e != nil {
+		return e
+	}
+	follow, e := r.newFollowing()
+	if e != nil {
+		return e
+	}
+	// The first scan sets the history cutoff before the socket says the service is up.
+	if e = r.scan(follow, log); e != nil {
+		return e
+	}
+	_ = os.Remove(p.socket)
+	listener, e := net.ListenUnix("unix", &net.UnixAddr{Name: p.socket, Net: "unix"})
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	started := time.Now()
 	last := time.Now()
 	var lastCheck time.Time
 	lastExpiry := time.Time{}
@@ -362,7 +348,12 @@ func (p pilot) serve() error {
 		if err := r.drain(); err != nil {
 			return err
 		}
-		listener.SetDeadline(time.Now().Add(250 * time.Millisecond))
+		if follow.due() {
+			if err := r.scan(follow, log); err != nil {
+				return err
+			}
+		}
+		listener.SetDeadline(time.Now().Add(100 * time.Millisecond))
 		con, e := listener.Accept()
 		if e == nil {
 			accepted := time.Now()
@@ -370,7 +361,11 @@ func (p pilot) serve() error {
 			_, _ = con.Write([]byte{1})
 			var sig watch.Signal
 			e = json.NewDecoder(io.LimitReader(con, 8<<20)).Decode(&sig)
-			if e == nil {
+			if e == nil && sig.Hook.Event != promptOutcome {
+				// The follower reads each event from the transcript; a hook payload changes nothing.
+				_, _ = con.Write([]byte{replyRecorded})
+				log.add("%s %s session %s turn %q: ignored, read from the transcript", sig.Hook.Event, sig.Client, sig.Hook.ID, sig.Hook.Turn)
+			} else if e == nil {
 				line := []string{fmt.Sprintf("%s %s session %s turn %q: read %s", sig.Hook.Event, sig.Client, sig.Hook.ID, sig.Hook.Turn, since(accepted))}
 				err := r.observe(sig, func(step string) watch.LiveStore {
 					d := p.disk
@@ -434,9 +429,10 @@ func (p pilot) serve() error {
 			observedClients = d.Clients
 			lastGeneration = string(gen)
 		}
+		// A session ends when its client no longer reports it running, once no judgement is in flight.
 		var dead []string
 		for id, c := range observedClients {
-			if !scope.Allows(c.Repo) || !alive(c) {
+			if _, running := follow.running[id]; !scope.Allows(c.Repo) || !running && r.jobs.Load() == 0 {
 				dead = append(dead, id)
 			}
 		}
@@ -456,7 +452,7 @@ func (p pilot) serve() error {
 			}
 			scopeKey = key
 		}
-		if len(observedClients) == len(dead) && time.Since(last) > 2*time.Second && r.jobs.Load() == 0 {
+		if !follow.cutoff.IsZero() && !follow.relevant(&r, scope) && time.Since(last) > 2*time.Second && time.Since(started) > 5*time.Second && r.jobs.Load() == 0 {
 			break
 		}
 	}
@@ -471,7 +467,7 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 		return e
 	}
 	paused := r.disk.Paused() != ""
-	if paused && sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
+	if paused && sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" && sig.Hook.Event != promptOutcome {
 		return nil
 	}
 	var v *watch.Version
@@ -485,12 +481,15 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 			d.Notices[n.ID] = n
 			d.Counts[sig.Outcome]++
 		}
+		if sig.Hook.Event == promptOutcome {
+			return nil
+		}
 		var err error
 		v, err = d.Observe(r.root, scope, sig)
 		return err
 	}
 	// A paused event recovers and records in one transaction, so its reply waits for one rewrite.
-	if paused {
+	if paused && sig.Hook.Event != promptOutcome {
 		e = traced("record").Recover(scope, time.Now(), record)
 	} else {
 		e = traced("record").Update(record)
@@ -678,7 +677,7 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 			if !r.opted(recipient) {
 				return errFolderOut
 			}
-			if d.Incomplete != "" || r.disk.Paused() != "" || !d.GoalsCurrent(refs, r.root, allowed) || !allowed.Allows(v.Repo) || !d.Open(*v) || !watch.StillCurrent(r.root, *v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) || !alive(d.Clients[v.Session]) {
+			if d.Incomplete != "" || r.disk.Paused() != "" || !d.GoalsCurrent(refs, r.root, allowed) || !allowed.Allows(v.Repo) || !d.Open(*v) || !watch.StillCurrent(r.root, *v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) {
 				return errClosed
 			}
 			for _, sc := range sent {
@@ -915,7 +914,7 @@ func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool
 		return n.TurnStatus == "local matches" && !p.opted(n.Repo) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope)
 	}
 	c, ok := d.Clients[n.Session]
-	return ok && p.opted(c.Repo) && d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && alive(c) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
+	return ok && p.opted(c.Repo) && d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && p.running(n.Session) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
 }
 
 func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
@@ -924,6 +923,15 @@ func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
 		counts[c.Client]++
 	}
 	fmt.Fprintf(w, "tracked sessions: %d (Claude Code: %d, Codex: %d)\n", len(clients), counts["claude"], counts["codex"])
+}
+
+// printRunningSessions lists each session its client reports as running, by client and session ID.
+func printRunningSessions(w io.Writer, claude, codex string) {
+	runs := watch.RunningSessions(claude, codex)
+	fmt.Fprintf(w, "running sessions: %d\n", len(runs))
+	for _, run := range runs {
+		fmt.Fprintf(w, "  %s %s\n", run.Client, run.ID)
+	}
 }
 
 func liveCommand(cmd string, pos []string, stdout io.Writer) error {
@@ -1020,6 +1028,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		}
 		if _, e = os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
 			printTrackedSessions(stdout, nil)
+			printRunningSessions(stdout, p.claudeHome, p.codexHome)
 			return nil
 		}
 		d, e := p.disk.Read()
@@ -1027,6 +1036,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			return e
 		}
 		printTrackedSessions(stdout, d.Clients)
+		printRunningSessions(stdout, p.claudeHome, p.codexHome)
 		fmt.Fprintf(stdout, "watcher: %d compass chunks, %d trail versions\n", len(d.Compass), len(d.Trail))
 		fmt.Fprintf(stdout, "latest catch-up: %s\n", d.Catchup.Round(time.Millisecond))
 		if gap := p.disk.Paused(); gap != "" {

@@ -4,6 +4,23 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.12.0
+
+Decisions:
+
+- Follow sessions from their transcripts. Keep the hooks registered, and use only the prompt hook,
+  until direct delivery replaces it.
+- Keep the folder opt-in and scope choice until direct delivery ships.
+- Treat turns that ended before the service's first scan as history, so a restart judges nothing twice.
+- Count a write only from an allowed folder, as the opt-in did before.
+
+Risks:
+
+- A Claude session started outside the allowed folders stays unseen after it moves in.
+- A same-length rewrite inside a transcript goes unseen, because clients only append.
+- A failed event pauses the store until the next prompt recovers from the transcripts.
+- One invalid line stops reading that transcript until it changes; the log shows it.
+
 ## v0.11.0
 
 Decisions:

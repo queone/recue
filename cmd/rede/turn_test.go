@@ -59,7 +59,8 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 					}
 					return out
 				}
-				record(stop)
+				_, err := p.receiveStop(stop, "a")
+				must(t, err)
 				note := watch.PrivateOrigin + " source session cited"
 				must(t, p.finishTurn(stop, "a", "", note, []string{"b"}))
 				prompt := stop
@@ -83,7 +84,8 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 				}
 				stop.Hook.Turn = "second"
 				stop.At = time.Now()
-				record(stop)
+				_, err = p.receiveStop(stop, "a")
+				must(t, err)
 				prompt.Hook.Turn = "third"
 				prompt.At = time.Now()
 				if record(prompt) != "" {
@@ -162,15 +164,22 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 `, stamp(2), cwd, cwd, stamp(3), stamp(4), final)
 				write(t, file, data)
 			}
-			stop := watch.Signal{Client: tc.client, Writer: tc.dest, At: time.Now(), PID: l.pid, Process: l.stamp, Hook: watch.Hook{Event: "Stop", Last: final, Turn: "one", Cwd: cwd, Path: file, ID: "recipient"}}
-			if tc.outcome == "no verified turn" {
-				stop.Hook.Last = "Different final reply?"
-			}
+			stop := watch.Signal{Client: tc.client, Writer: tc.dest, At: time.Now(), Hook: watch.Hook{Event: "Stop", Last: final, Turn: "one", Cwd: cwd, Path: file, ID: "recipient"}}
 			if tc.outcome == "daily cap" {
 				l.writeLog(dailyCalls, time.Now())
 			}
-			_, err := p.recordHook(stop, grant)
+			// The turn ends in the transcript, and the service reads it there.
+			end := rec{"type": "system", "subtype": "turn_duration", "uuid": "end-one", "timestamp": time.Now().Format(time.RFC3339Nano), "cwd": cwd, "sessionId": "recipient", "isSidechain": false}
+			if tc.client == "codex" {
+				last := final
+				if tc.outcome == "no verified turn" {
+					last = "Different final reply?"
+				}
+				end = rec{"type": "event_msg", "timestamp": time.Now().Format(time.RFC3339Nano), "payload": rec{"type": "task_complete", "turn_id": "one", "last_agent_message": last}}
+			}
+			line, err := json.Marshal(end)
 			must(t, err)
+			appendTo(t, file, string(line)+"\n")
 			if tc.outcome == "local match only" || tc.outcome == "no verified turn" || tc.outcome == "daily cap" {
 				until(t, func() bool {
 					var log bytes.Buffer

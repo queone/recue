@@ -29,10 +29,10 @@ Commands
     Enable or clear in-session findings for this Git work tree.
 
   hook claude|codex
-    Record a client event. A prompt in an opted-in folder can collect a ready note.
+    Take a client hook. Only a prompt is used; it can collect a ready note.
 
   watch-service
-    Serve live hooks until the last client exits. Hooks normally start this service.
+    Follow each running session's transcript. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan under the root.
@@ -43,7 +43,7 @@ Commands
 
   log
     Print the ledger's call, refusal and spend totals, old release calls included,
-    and tracked sessions by client.
+    tracked sessions by client, and each running session by client and session ID.
     Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]

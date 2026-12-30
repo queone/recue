@@ -34,6 +34,7 @@ type Hook struct {
 type Signal struct {
 	Notice, Outcome string `json:",omitempty"`
 	Receipt         string `json:",omitempty"`
+	Source          string `json:",omitempty"` // the file that showed the session running
 	Hook            Hook
 	Client          string
 	Writer          string
@@ -159,6 +160,9 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 	c.AllRoot = scope.AllRoot
 	c.Sources = scope.Sources
 	c.Repo, c.Transcript, c.Client, c.PID, c.Process = repo, h.Path, s.Client, s.PID, s.Process
+	if s.Source != "" {
+		c.Source = s.Source
+	}
 	switch h.Event {
 	case "SessionEnd":
 		d.shut(h.ID, s.At)
@@ -221,6 +225,32 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				if e == nil {
 					paths[rel] = &text
 				}
+			}
+		case s.Client == "codex" && h.Tool == "FileChange":
+			var changes map[string]fileChange
+			if json.Unmarshal(h.Input, &changes) != nil {
+				return nil, errors.New("unreadable file change")
+			}
+			// A transcript read again gives the same change again.
+			if h.ToolID == "" || slices.ContainsFunc(d.Trail, func(v Version) bool { return v.Session == h.ID && v.ToolID == h.ToolID }) {
+				return nil, nil
+			}
+			files := make([]string, 0, len(changes))
+			for file := range changes {
+				files = append(files, file)
+			}
+			slices.Sort(files)
+			for _, file := range files {
+				change := changes[file]
+				rel, ok := planPath(root, h.Cwd, file, repo, scope)
+				if !ok || change.Type == "delete" || change.Move != "" {
+					continue
+				}
+				var base *string
+				if prior := latest(d, rel); prior != nil && prior.Session == h.ID && prior.Rebuilt && prior.Native {
+					base = &prior.Text
+				}
+				paths[rel] = change.text(base)
 			}
 		case s.Client == "claude" && (h.Tool == "Write" || h.Tool == "Edit" || h.Tool == "MultiEdit"):
 			var in editInput
