@@ -4,6 +4,16 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.11.0
+
+Decisions:
+
+- Retire the release-notes tool, `rede event` and `rede notes`. A release happens in a session, so
+  the watcher already sees its evidence.
+- Keep `rede close` only for watcher findings, which need user feedback.
+- Keep old release calls in the totals and the daily cap, because they were real spend.
+- Leave old event folders and seen sets on disk, never read or changed, so no user data is lost.
+
 ## v0.10.1
 
 Decisions:

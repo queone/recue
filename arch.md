@@ -2,83 +2,107 @@
 
 ## Purpose
 
-`rede` reads the repositories under one folder, the root, and writes a note for each repository that a
-release affects, with the reason it needs to know and the facts that show it. It is read-only: it never
-edits a repository, approves an action, answers a prompt, or starts a session in a repository.
+`rede` watches the user's Claude Code and Codex sessions under one folder, the root. When one
+session's work bears on a choice another session faces, it puts a note with the facts that show it
+into that session. It is read-only: it never edits a repository, approves an action, answers a prompt,
+or starts a session in a repository.
 
 ## System Summary
 
-`rede event gavel TAG` gathers facts about the release and about each adopter, makes one read-only Claude
-call with those facts, checks each note the model proposes, and writes the notes that pass into the state
-folder. A session in a repository runs `rede notes` to read its notes and `rede close` to close one as
-useful or wrong. Closed notes go back to the model as context in later events. `rede log` sums the calls,
-notes, closes and spend.
+Today rede is a hook-based session watcher, described under Behavior. `## Product Direction` replaces
+it with one session watcher that needs no hooks.
+
+A changed AC or plan idea, or an agent's question or approval stop, finds earlier goals by local
+embeddings. One read-only Claude call, the judge, decides whether a match bears on the choice. A finding
+reaches the session at its next prompt. `rede close W-ID` records whether a finding was useful, wrong or
+late. `rede log` sums the judge's calls, refusals and spend, and the watcher's counts.
 
 ## Current Platform
 
 - Go, standard library only; macOS.
-- Claude Code (`claude`) for the call, found on the caller's `PATH`; `git` for reading repositories.
+- Claude Code (`claude`) for the judge's call, found on the caller's `PATH`; `git` for reading
+  repositories.
 
 ## Major Components
 
-- `cmd/rede`: the CLI, the event flow, the call's prompt, and the limits.
-- `internal/gather`: the facts for one release, read-only, and their rendering within the input cap.
+- `cmd/rede`: the CLI, the hooks and watcher service, the backtest, and the judge with its limits.
+- `internal/watch`: compass, trail, matching, the judge's prompts and checks, scope, and the live store.
+- `internal/embed`: the local embeddings.
 - `internal/agent`: the read-only Claude call, the session variables it drops, the agent homes, and each
   Codex home's setup, kept for a later Codex call.
-- `internal/notes`: notes, the note check, seen sets, the event lock and the log, in the state folder.
+- `internal/notes`: the judge's ledger and the judge lock, in the state folder.
 - `internal/state`: the state folder.
 
 ## Data And Control Flow
 
-`rede event` checks that REPO is `gavel` under the root and TAG one of its `vX.Y.Z` tags, takes the event
-lock, and refuses an event that is done or past the daily cap. It gathers the facts, renders them within the
-cap, logs the call's start, and runs `claude` with the facts on standard input. It logs the call's end and
-cost, checks each proposed note, logs each drop, and publishes the event's folder in one rename. `rede notes`
-reads the event folders of the root.
+A hook records each client event in a private queue. The watcher service indexes it and, at a stop,
+matches it against earlier evidence. The judge takes the judge lock, clears stale call folders, refuses a
+call past the daily cap, logs the call's start, and runs `claude` with the turn and its matches on
+standard input. It logs the call's end and cost, checks the finding, and logs a drop. A ready finding
+waits in the live store for the session's next prompt.
 
 ## Architecture Notes
 
-- The model gets no tools and no file but the facts, so nothing else leaves the Mac and the model acts on
+- The model gets no tools and no file but its input, so nothing else leaves the Mac and the model acts on
   nothing.
-- A note is advice: rede checks that its evidence is real and belongs to the release and the target, not
-  that the evidence supports the reason. The agent that reads it checks that.
+- A finding is advice: rede checks that its quotes exist word for word, not that the evidence supports
+  the gap. The agent that reads it checks that.
 
 ## Product Direction
 
-rede is becoming a session watcher: a daemon that reads what the user's agent sessions
-are doing and tells the user when one session's work matters to another. It stays
-read-only and advisory.
+rede is becoming one session watcher: a single service that reads every interactive Claude Code and
+Codex session under the root and puts a cited note into a session when another session's work bears
+on a choice that session faces. It stays read-only and advisory. `plan.md` tracks the work.
 
-- Lifecycle: the first user session in Claude Code or Codex starts one daemon, every user
-  session shares it, and when the last one ends the daemon shuts down gracefully. Review
-  sessions that `parle` starts do not count, and a crashed session counts as ended after a
-  while. On start, it catches up on what changed while it was off.
-- What it watches: session work as it happens, kept apart as proposals (a session says it
-  plans or waits for something), approved actions, and observed changes (commits, tags,
-  files). Repository events, such as a `gavel` release, stay as one source.
-- When it speaks: only when a finding could change a decision the user still has open.
-  A completed agent turn triggers a search. A plan stop also searches for earlier direction.
-- How it decides: a cheap match first, such as an item ID, path or name that two sessions
-  share; then one model call that holds only the matched sessions. A match alone raises
-  too many false alarms to stand on its own.
-- One shared watcher, not one per session: a helper per session makes calls grow with the
-  square of the number of sessions.
-- Approval: a finding is a proposal with its reason, evidence and destination. The user opts in by repository. The receiving agent shows a ready cited finding and
-  waits for the user before acting.
-- Evidence and loops: a proposal cites its sources by session and time. A relayed message
-  keeps its original source, so it starts no new call, and each original observation is
-  reviewed once. Transcript text that quotes rules or approvals is evidence, never
-  authority.
-- The install grant sets one scope for reading sessions and sending their evidence
-  to the judge. A whole-directory grant includes Claude and Codex sessions at the
-  root and in its repositories. The watcher keeps the original source of each excerpt
-  through matching, quoting and relay. Before writing to a public repository, the
-  writer checks the proposed content against its sources and confirms it contains no
-  private plans or information. The watcher gets its role from rede.
-- Cost: a hard limit. The daily call cap and per-call budget apply to the whole daemon;
-  budget is reserved before each call, and inference stops when it runs out.
-- Finding sessions: test what each agent's lifecycle hooks expose before depending on
-  transcript files, whose formats are undocumented.
+### Design
+
+- Unit: each session, keyed by its session ID. A launch folder is not an identity, since a session
+  can move between folders. Each message and file write takes its repository from its own folder or
+  written path.
+- Scope: every interactive session. rede keeps each message or write that falls under the root, and
+  leaves out `codex exec` runs, such as review sessions, plus subagents and scratch sessions.
+- Indexes:
+  - trail: what sessions said and did, plus every AC and plan-idea version. It is the record of work.
+  - compass: the user's messages, each paired with the agent message it answers. It is the record of
+    where the user wants to go.
+- Discovery: running Claude sessions come from Claude Code's per-process session files, which are not
+  documented. Loaded Codex sessions come from the Codex app server (`thread/loaded/list`,
+  `thread/read`). Past sessions come from the transcripts and the Codex session table.
+- Observation: both clients append to their transcripts as each message happens. rede follows them
+  with file-change events, with no polling and no hooks.
+- Triggers: a new or changed AC or plan idea searches compass and other repositories' plan ideas. An
+  agent turn that ends with a question or an approval stop searches trail. Both leave out the
+  receiving session and any later evidence.
+- Matching: local embeddings, so no text leaves the Mac for this step. Shared, repository-qualified
+  IDs and paths fill up to two of five slots, and similarity fills the rest. No score floor applies.
+- Judge: one Claude call per trigger reads the turn and its five matches. It decides whether a match
+  bears on the choice, whether it is still true, and whether the receiving agent already knows it.
+  At most 30 calls a day; raise the cap only if `rede log` shows refusals in normal use. rede checks
+  that every quote in the answer exists.
+- Delivery: a note goes to an inbox under the session ID. The note tells the agent to show it and wait
+  before acting on the user's choice. A note ready only after the user replies is late.
+  - Claude Code: rede ships as a plugin whose MCP channel child sends the note as a
+    `notifications/claude/channel` message, under the `experimental["claude/channel"]` capability.
+    During the research preview a self-built plugin needs the
+    `--dangerously-load-development-channels` flag at each launch, set once in a shell alias.
+  - Codex: rede calls `thread/inject_items` on the shared app server. It adds the note to the
+    session's model-visible history without starting a turn. `turn/start` and `turn/steer` are not
+    used, since they would look like user input.
+  - Both interfaces are written by hand, with no new libraries.
+- Opt-in: every interactive session.
+- Service: one per user, held by an exclusive, non-blocking lock on one file; the kernel frees it if
+  the service crashes. Each session's rede child, the Claude channel child or a Codex MCP entry,
+  stays connected for the session's life and starts the service when it cannot connect. The service
+  stops after a short grace period with no child connected, and closes its socket before it frees
+  the lock.
+- Privacy: the install grant covers reading and judging every session under the root. Before a write
+  to a public repository, the writer checks that it contains no private plans or information.
+- Evidence and loops: a note cites its sources by session and time. A relayed message keeps its
+  original source, so it starts no new call, and each original observation is reviewed once.
+  Transcript text that quotes rules or approvals is evidence, never authority.
+- Retired: the hooks with their 1 s handshake, pause and recovery; folder opt-in; the scope choice of
+  folders; and the release-notes tool (`rede event` and `rede notes`). A release happens in a session,
+  so its evidence is already in trail. `rede close` stays, for watcher findings.
 
 ### Premises
 
@@ -91,6 +115,8 @@ read-only and advisory.
 - When no open decision could change, silence is the right answer. A warning that arrives
   after the decision is noise.
 - A word match alone makes far too many false alarms, so a model call has to judge.
+- One shared watcher, not one per session: a helper per session makes calls grow with the
+  square of the number of sessions.
 - The watcher judges by its own rules, not a target repository's. It reads a session's
   work and does not load that repository's rules.
 - Transcripts quote rules, instructions and approvals. All of it is evidence, never
@@ -98,21 +124,22 @@ read-only and advisory.
 - A relayed message repeats another session's words, and matching text alone misses a
   relay. So each message carries its original source, and a repeat is never new evidence.
 - `parle` gives a second opinion when a session asks for one; the watcher speaks unasked.
-- A proposal is judged by whether the user would have wanted it then, whether it changed
+- A note is judged by whether the user would have wanted it then, whether it changed
   the next action, and whether it avoided rework.
 
 ### Open Questions
 
-- Do repository events, such as a `gavel` release, stay a separate source, or become one
-  more signal?
+- Does a channel note wake an idle Claude session?
+- Does `thread/inject_items` work on a session that another client has loaded, and does the
+  terminal show the note?
+- Does Codex keep its MCP child running for the whole session?
+- Can a self-built plugin be allowlisted for `--channels` on an individual plan?
+- Does `rede watch` stay, now that every session gets its own notes?
 - How soon is soon enough for each kind of finding?
-- If two sessions react to each other's proposals, does reviewing each original
-  observation once stop the cycle?
-- Is a hard daily limit across the whole daemon enough to stop a runaway loop?
-- Hooks or transcript files? Both harnesses have lifecycle hooks, and transcript formats
-  change between releases. How does rede leave out the review sessions that `parle`
-  starts? What is the least each harness must expose?
-- Should rede carry all communication between agents, or only these proposals?
+- If two sessions react to each other's notes, does reviewing each original observation
+  once stop the cycle?
+- Is a hard daily limit across the whole service enough to stop a runaway loop?
+- Should rede carry all communication between agents, or only these notes?
 - What should rede log, so that after a few weeks the user can decide to keep it or scrap
   it?
 
@@ -122,43 +149,12 @@ read-only and advisory.
 
 ## Behavior
 
-### Facts
-
-- Adopter: a folder directly under the root, not a link, that is the top folder of its own Git work tree,
-  whose `AGENTS.md` has a line that starts `` `gavel` vX.Y.Z owns ``. A child repository, whose parent plans
-  it, has no such line. `gavel` itself must also be such a folder.
-- Release facts, read at the tag: the tag's `CHANGELOG.md` row; each bullet of its `history.md` section, with
-  its label; the commit subjects and changed file names since the previous release. The previous release is
-  the highest lower `vX.Y.Z` tag reachable from the tag; with none, commits and files are left out. The
-  tag's root folder listing (`git show TAG:`) says whether each file is there: a file the tag lacks gives no
-  fact. A release read that Git cannot make, such as a tree or blob a partial clone lacks, stops the event
-  with no call, and the event stays undone.
-- Adopter facts: its `gavel` version line, its `build.sh` pin line, its latest tag (the highest `vX.Y.Z`
-  tag reachable from `HEAD`), its stack (`go.mod`, `Cargo.toml`, `Package.swift`, or none), its file names
-  under `gavel/`, each `gavel/acN-*.md` title and Status line, each idea under `### Open` in `plan.md`, and
-  its closed notes with kind and reason.
-- Only a regular file whose real path stays inside its repository is read. A file fact names `HEAD` and its
-  short commit when the file matches its `HEAD` version, else the working tree and a hash of its content.
-- `git` runs only commands that write nothing: `show`, `log`, `tag`, `ls-tree`, `diff --name-only` and
-  `rev-parse`.
-  Each run, `rede notes`'s lookup of its repository too, is without the caller's `GIT_*` variables, so none
-  points it at another repository, and with `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` and
-  `GIT_NO_LAZY_FETCH=1`, so a partial clone never fetches a missing object.
-
-### Input cap
-
-- The facts get at most 64 KiB. The release facts and each adopter's version, pin, tag, stack and file names
-  come first; when they do not fit, the event is refused and logged, with no call.
-- The room left is split into equal shares, one per adopter; an adopter that needs less leaves the rest to
-  the others. Within a share, ACs come first, then plan ideas, then closed notes.
-- A fact cut to fit keeps its ID and source and ends with `[cut: N bytes]`. A fact with no room for its ID
-  and source is left out, and the log names it.
-
-### The call
+### The judge call
 
 - `claude -p --output-format json --tools "" --safe-mode --permission-mode plan --setting-sources ""
   --strict-mcp-config --no-session-persistence --disable-slash-commands --model opus --max-budget-usd 2
-  --json-schema S --system-prompt P`, with the facts on standard input.
+  --json-schema S --system-prompt P`, with the judge's input on standard input. The backtest, a plan stop
+  and a turn stop each send their own prompt and schema.
 - It runs in a new empty folder under the state folder's `calls/`, removed after, with the caller's
   variables less `REDE_SESSION` and the session variables: `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`,
   `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_CHILD_NOTES_DIR`,
@@ -168,8 +164,8 @@ read-only and advisory.
   `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`,
   `CODEX_VERSION` and `CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS`.
 - It runs in its own process group. A shell starts the group and waits until rede has recorded the group in
-  `event.lock`, then runs `claude` in its place; if rede dies first, the shell exits and `claude` never runs.
-  The 10-minute limit, a SIGINT or SIGTERM to rede, and the call's end each kill the group.
+  the judge lock, then runs `claude` in its place; if rede dies first, the shell exits and `claude` never
+  runs. The 10-minute limit, a SIGINT or SIGTERM to rede, and the call's end each kill the group.
   `REDE_TEST_CALL_TIMEOUT` can only shorten the limit, for tests.
 - Claude prints one JSON result: `subtype`, `is_error`, `session_id`, `total_cost_usd`, `modelUsage`, and
   the answer in `structured_output` (probe, Claude Code 2.1.352, 2026-12-18). A result with `is_error` or a
@@ -177,44 +173,29 @@ read-only and advisory.
 - Managed Claude settings and managed-plugin hooks still apply under `--safe-mode`; none were in force at
   the probe.
 
-### Notes and the check
+### Judge lock and ledger
 
-- A note is written only when its target is an adopter named once in the answer, its reason has text, every
-  cited fact was sent and is the release's or the target's, and it cites at least one release fact and one
-  target fact other than the version and pin lines. Each other proposal is dropped and logged with its cause.
-  An answer that does not match the schema's exact property names and types fails the call: no `notes`
-  array, or a note without a string `target`, a string `reason` and an `evidence` array of strings, or with
-  a `step` that is not a string.
-- A note keeps each cited fact as the model saw it, cut marker and all.
 - The state folder is `$REDE_STATE`, else `$XDG_STATE_HOME/rede`, else `~/.local/state/rede`, mode 0700.
-- `events/ROOTKEY/REPO@TAG/` holds an event's notes, one JSON file per note; ROOTKEY is a hash of the root's
-  real path, so two roots keep separate events. The folder appears in one rename, also with no notes, and
-  marks the event done; `rede` does not run a done event again.
-- A note ID is 12 random hex digits, unique in the state folder.
-- `rede close` closes an open note from any repository; the first close wins, under `close.lock`, and the
-  note file is replaced in one rename, then its log line, dated at the close, is written under the same lock.
-- `seen/HASH.json` holds the note IDs a session has seen, named by a hash of the session value. `rede notes`
-  holds that session's `seen-HASH.lock` from reading the set to saving it, so other sessions do not wait,
-  and adds only the IDs of notes it wrote in full. A
-  session that cannot write the state folder still reads its notes, with one line on stderr that they will
-  show again; `rede close` then fails and names the folder.
-- A v0.1 state folder's `sessions/`, `host.lock` and `host.pid` stay and are ignored.
-
-### Event lock and log
-
-- `event.lock` keeps one event at a time. The call inherits it, so a call that outlives a killed `rede` keeps
-  others out. The lock file records the call's process group, path and deadline; a later run that finds the
-  lock held past the deadline kills the group, when its leader's command line still starts with that whole
-  path, spaces and all.
-- `log.jsonl` has one line per call start, call end (model, session, input bytes, seconds, cost, error),
-  published event (its note IDs), drop, left-out facts, close and refusal. Every writer appends under
-  `log.lock`, and each entry starts a line of its own, so a line a crash cut short joins nothing, and
-  reading skips it; a cut call start hides no call, since the call starts only after that line is written.
-  The daily cap counts call starts on the local day; a log that cannot be read stops the event with no call.
-  A run under the lock removes the folders of runs and calls that stopped before they cleaned up, follows
-  no link at or in `events/`, and logs each event folder and each closed note that has no log line.
-- `rede log` counts events and notes from the event folders, and calls, refusals, drops and spend from the
-  log. A call start with no end, or an end with no cost, counts as a call of unknown cost.
+- The judge lock, `event.lock` in the state folder, keeps one judge call at a time across the backtest and
+  the watcher service. The call inherits it, so a call that outlives a killed `rede` keeps others out. The
+  lock file records the call's process group, path and deadline; a later judge that finds the lock held
+  past the deadline kills the group, when its leader's command line still starts with that whole path,
+  spaces and all. A judge that finds the lock held makes no call and reaches no cap check.
+- Under the lock, the judge removes `calls/`, the folders of calls that stopped before they cleaned up. It
+  reads, changes and logs nothing else.
+- `log.jsonl` is the ledger: one line per call start, call end (model, session, input bytes, seconds,
+  cost, error), dropped finding and refusal. Every writer appends under `log.lock`, and each entry starts a
+  line of its own, so a line a crash cut short joins nothing, and reading skips it; a cut call start hides
+  no call, since the call starts only after that line is written.
+- The daily cap is 30 call starts on the local day, checked under the judge lock with the call start
+  written in the same step. A call past the cap is refused and logged. A log that cannot be read stops
+  the judge with no call.
+- `rede log` counts calls, refusals and spend from the ledger. A call start with no end, or an end with no
+  cost, counts as a call of unknown cost.
+- An older rede's release notes left lines of other kinds in the ledger, such as `event`, `left out` and
+  `close`, and folders under `events/` and `seen/`. Their call lines still count toward the totals and the
+  cap. rede reads past the other lines and never reads or changes those folders. A v0.1 state folder's
+  `sessions/`, `host.lock` and `host.pid` also stay and are ignored.
 
 ### compass
 
@@ -378,10 +359,10 @@ folder leaves the last confirmed checkpoint in place.
   every pair of windows. Entries at or above `REDE_MATCH_MIN`, default 0.80, are candidates. A goal's best chunk stands for it,
   and the top 5 goals are sent. A message is one goal by its session, time and text.
   Of two plan revisions with the same time, the later commit is in force.
-- Judge: the `rede event` call's flags, limits, process group and log, with its own prompt and schema: no
+- Judge: the judge call's flags, limits, process group and log, with its own prompt and schema: no
   finding, or one finding that names a goal it was sent, quotes the AC, quotes the goal's own words, states
   the gap, and asks whether the goal still holds. The cap check and the call start are one step under
-  `event.lock`; when another run holds the lock, that version is not judged, and the run goes on. Just
+  the judge lock; when another run holds the lock, that version is not judged, and the run goes on. Just
   before each call, `watch-scope.json` is read again: an AC whose source, or whose writer's source, is no
   longer listed, or a candidate whose source is no longer listed, is not sent. A finding whose goal was not sent, or whose quotes are not found word for
   word, or that states no gap or asks no question, is dropped and logged. An answer without its

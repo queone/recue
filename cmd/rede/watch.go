@@ -254,7 +254,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 			skip(err.Error())
 			continue
 		case errors.Is(err, notes.ErrBusy):
-			// Another run holds the event lock; this case stays in the result, not judged.
+			// Another run holds the judge lock; this case stays in the result, not judged.
 			skip(err.Error())
 			continue
 		case err != nil:
@@ -428,11 +428,27 @@ func frac(n, d int) float64 {
 	return float64(n) / float64(d)
 }
 
+// The limits for each judge call.
+const (
+	model       = "opus"
+	dailyCalls  = 30
+	callBudget  = 2.0
+	callTimeout = 10 * time.Minute
+)
+
+// callLimit returns a call's time limit: callTimeout, or a shorter $REDE_TEST_CALL_TIMEOUT. Nothing lengthens it.
+func callLimit() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("REDE_TEST_CALL_TIMEOUT")); err == nil && d > 0 && d < callTimeout {
+		return d
+	}
+	return callTimeout
+}
+
 // errCap means the daily cap refused a judge call.
 var errCap = errors.New("the daily cap is reached")
 
-// judge makes one judge call for v under the event lock, with the cap check and the call-start line in one
-// step, as rede event does. It returns the finding, a word on the outcome, and whether the judge gave a valid
+// judge makes one judge call for v under the judge lock, with the cap check and the call-start line in one
+// step. It returns the finding, a word on the outcome, and whether the judge gave a valid
 // answer: false when the call failed or its finding was dropped.
 func judge(s notes.Store, root string, v watch.Version, sent []watch.Scored) (*watch.Finding, string, bool,
 	error) {
@@ -457,6 +473,11 @@ func judgeWith(s notes.Store, root string, v watch.Version, sent []watch.Scored,
 			return nil, "", false, err
 		}
 		return nil, "", false, fmt.Errorf("%w: %s", errCap, cause)
+	}
+	// The lock is held, so no call runs: a calls folder left now is from a call that stopped before it
+	// cleaned up. The cap check comes first, so a refusal is always logged.
+	if err := s.Tidy(); err != nil {
+		return nil, "", false, err
 	}
 	if claim != nil {
 		if err := claim(); err != nil {

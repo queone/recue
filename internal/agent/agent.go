@@ -1,7 +1,7 @@
 // Package agent runs one read-only agent call for rede's analysis, and keeps what rede knows about agent
 // homes and session variables.
 //
-// A call gets the facts rede gathered and no tools, so it reads nothing else and acts on nothing.
+// A call gets only its input and no tools, so it reads nothing else and acts on nothing.
 package agent
 
 import (
@@ -39,7 +39,7 @@ var sessionVars = map[string]bool{
 	"CODEX_TOOL_CALL_ID":                      true,
 	"CODEX_VERSION":                           true,
 	"CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS": true,
-	// rede's own session that reads notes.
+	// The session variable of an older rede, which read release notes.
 	"REDE_SESSION": true,
 }
 

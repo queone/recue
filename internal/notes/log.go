@@ -11,14 +11,12 @@ import (
 	"time"
 )
 
-// The kinds of log entries.
+// The kinds of log entries the judge writes. An older log may hold other kinds, such as event, left out and
+// close lines from the retired release notes; rede reads past them.
 const (
 	KindCallStart = "call start"
 	KindCallEnd   = "call end"
-	KindEvent     = "event"
 	KindDrop      = "drop"
-	KindLeftOut   = "left out"
-	KindClose     = "close"
 	KindRefusal   = "refusal"
 )
 
@@ -34,14 +32,9 @@ type Entry struct {
 	InputBytes int       `json:"input_bytes,omitempty"`
 	Seconds    float64   `json:"seconds,omitempty"`
 	Cost       *float64  `json:"cost_usd,omitempty"`
-	Notes      *[]string `json:"notes,omitempty"`
-	Note       string    `json:"note,omitempty"`
-	As         string    `json:"as,omitempty"`
 	Target     string    `json:"target,omitempty"`
 	Cause      string    `json:"cause,omitempty"`
 	Error      string    `json:"error,omitempty"`
-	Facts      []string  `json:"facts,omitempty"`
-	Repaired   bool      `json:"repaired,omitempty"`
 }
 
 func (s Store) logPath() string { return filepath.Join(s.Dir, "log.jsonl") }
@@ -128,28 +121,16 @@ func (s Store) CallsOn(now time.Time) (int, error) {
 
 // Summary is what rede log prints.
 type Summary struct {
-	Events, Calls, UnknownCost, Refused, Written, Dropped, Open, Useful, Wrong int
-	Spend                                                                      float64
+	Calls, UnknownCost, Refused int
+	Spend                       float64
 }
 
-// Sum counts events and notes from the event folders, and calls, drops, refusals and spend from the log.
+// Sum counts calls, refusals and spend from the log. Old release calls count like any other call.
 func (s Store) Sum() (Summary, error) {
 	var sum Summary
 	entries, err := s.Entries()
 	if err != nil {
 		return sum, err
-	}
-	sum.Events = len(s.eventDirs())
-	for _, n := range s.All() {
-		sum.Written++
-		switch {
-		case n.State != "closed":
-			sum.Open++
-		case n.Closed != nil && n.Closed.As == "useful":
-			sum.Useful++
-		default:
-			sum.Wrong++
-		}
 	}
 	ended := map[string]bool{}
 	for _, e := range entries {
@@ -172,8 +153,6 @@ func (s Store) Sum() (Summary, error) {
 			}
 		case KindRefusal:
 			sum.Refused++
-		case KindDrop:
-			sum.Dropped++
 		}
 	}
 	return sum, nil

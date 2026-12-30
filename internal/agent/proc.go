@@ -47,7 +47,7 @@ type runSpec struct {
 	env     []string
 	stdin   []byte
 	timeout time.Duration
-	extra   []*os.File // inherited by the process, such as the event lock
+	extra   []*os.File // inherited by the process, such as the judge lock
 	// started is called once the process group exists, before the program runs, with the group and the
 	// program's path. An error stops it before the program runs.
 	started func(pgid int, path string) error

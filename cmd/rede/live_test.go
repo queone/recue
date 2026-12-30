@@ -173,7 +173,11 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 	if strings.Count(out.String(), id) != 1 {
 		t.Fatal("display repeated")
 	}
-	l.okW(nil, "close", id, "wrong", "already settled")
+	// AT5: rede close still closes a watcher finding.
+	l.okW(nil, "close", id, "useful", "already settled")
+	if _, errs, code := l.run(nil, "close", id, "wrong", "again"); code != 1 || !strings.Contains(errs, "already has a verdict") {
+		t.Fatalf("a second close: %d %q", code, errs)
+	}
 	l.okW(nil, "missed", "alpha/gavel/ac7-manifest.md", ".", "prior evidence")
 	l.plan("two")
 	until(t, func() bool { d, _ := l.disk.Read(); return d.Counts["no candidate"] > 0 })
@@ -181,7 +185,7 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 		t.Fatalf("%d calls after unchanged goal", n)
 	}
 	log := l.okW(nil, "log")
-	for _, s := range []string{"verdict=wrong", "already settled", "prior evidence", "display delay="} {
+	for _, s := range []string{"verdict=useful", "already settled", "prior evidence", "display delay="} {
 		if !strings.Contains(log, s) {
 			t.Fatal(log)
 		}
@@ -255,7 +259,7 @@ func TestLiveClaimsAndBusyLock(t *testing.T) {
 	until(t, func() bool {
 		d, _ := l.disk.Read()
 		for k := range d.Counts {
-			if strings.Contains(k, "another rede event") {
+			if strings.Contains(k, "another rede judge call") {
 				return true
 			}
 		}
@@ -290,15 +294,16 @@ func TestLiveServiceLifetime(t *testing.T) {
 	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
 }
 
-func TestLiveAndEventShareLastSlot(t *testing.T) {
+func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict, "REDE_FAKE_WAIT_GATE=1")
 	l.writeLog(dailyCalls-1, time.Now())
 	l.plan("shared")
 	until(t, func() bool { return len(l.calls()) == 1 })
-	out, errs, code := l.run(nil, "event", "gavel", "v1.4.0")
-	if !strings.Contains(out+errs, notes.ErrBusy.Error()) {
-		t.Fatalf("event did not reach shared lock: exit %d %s%s", code, out, errs)
+	// Another judge, such as a backtest's, finds the lock held before it counts the cap.
+	if _, _, _, err := judge(notes.Store{Dir: l.state}, l.root, watch.Version{AC: "alpha/gavel/ac9-x.md",
+		Time: time.Now()}, nil); !errors.Is(err, notes.ErrBusy) {
+		t.Fatalf("a second judge did not reach the shared lock: %v", err)
 	}
 	if n := l.countLog(notes.KindCallStart); n != dailyCalls {
 		t.Fatalf("recorded %d reservations, want %d", n, dailyCalls)

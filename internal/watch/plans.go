@@ -12,8 +12,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/queone/rede/internal/gather"
 )
 
 var ideaLine = regexp.MustCompile(`^- (IE[0-9]+):`)
@@ -70,7 +68,7 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 		return nil, fmt.Errorf("the listed source cannot be read: %w", err)
 	}
 	git := func(args ...string) ([]byte, error) {
-		cmd := gather.Git(append([]string{"-C", dir}, args...)...)
+		cmd := Git(append([]string{"-C", dir}, args...)...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
@@ -95,7 +93,7 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 			if refErr != nil {
 				return nil, err
 			}
-			exists := gather.Git("-C", dir, "show-ref", "--exists", strings.TrimSpace(string(ref))).Run()
+			exists := Git("-C", dir, "show-ref", "--exists", strings.TrimSpace(string(ref))).Run()
 			var exit *exec.ExitError
 			if !errors.As(exists, &exit) || exit.ExitCode() != 2 {
 				return nil, err

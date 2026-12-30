@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/queone/rede/internal/gather"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -98,7 +97,7 @@ func worktreeSource(root, path string) string {
 	if err != nil || RepoOf(root, real) == "" {
 		return ""
 	}
-	out, err := gather.Git("-C", real, "rev-parse", "--show-toplevel").Output()
+	out, err := Git("-C", real, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return ""
 	}

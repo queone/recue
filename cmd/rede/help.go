@@ -22,17 +22,6 @@ Commands
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  event REPO TAG
-    Read the facts about REPO's release TAG and about each repository under the
-    root that adopts it, make one read-only Claude call, and write a note for each
-    repository that needs to know. REPO must be gavel. Change no repository; write
-    the notes and the log in the state folder.
-
-  notes [-a]
-    Print the open notes for the repository that holds this folder, which must sit
-    directly under the root, that this session has not seen. Record them as seen in
-    the state folder. Print nothing when there is nothing new.
-
   watch
     Stream local matches for allowed folders outside the in-session pilot.
 
@@ -48,12 +37,13 @@ Commands
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan under the root.
 
-  close ID useful|wrong REASON
-    Close note ID as useful or wrong, with REASON. Write the note and the log in
-    the state folder. Watcher IDs begin with W- and also accept late.
+  close W-ID useful|wrong|late REASON
+    Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
+    in the state folder.
 
   log
-    Print events, calls, notes, closes, spend and tracked sessions by client.
+    Print the ledger's call, refusal and spend totals, old release calls included,
+    and tracked sessions by client.
     Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
@@ -72,7 +62,6 @@ Commands
     Print the version. Change no files.
 
 Options
-  -a, --all                  Print every open note, seen or not.
   --transcripts DIR          Also read the transcripts in DIR, such as an archive.
   --cases FILE               Score only the labeled AC versions FILE lists.
   --judge                    Judge each version with a candidate.
@@ -85,15 +74,11 @@ Environment
                              ~/code).
   REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
                              ~/.local/state/rede).
-  REDE_SESSION               The session that reads notes (default
-                             $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID).
   REDE_MATCH_MIN             The score threshold (default 0.80).
   REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 
 Examples
-  rede event gavel v0.67.0
-  rede notes
-  rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
+  rede close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
   rede log
   rede backtest
   rede backtest --cases held-out.json --judge --max-calls 10

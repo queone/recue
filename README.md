@@ -1,18 +1,20 @@
 # rede
 
-`rede` reads the repositories under one folder and tells each one about a release that affects it. When
-`gavel` makes a release, `rede event` gathers facts about the release and about each repository that adopts
-`gavel`, asks Claude which of them need to know and why, and writes a note for each. A session in that
-repository reads its notes with `rede notes`.
+`rede` watches the Claude Code and Codex sessions under one folder. When an agent in an opted-in folder
+stops on a question or an approval, `rede` looks for an earlier goal, in another session or a `plan.md`
+idea, that could change that choice. A cited finding reaches the agent at your next prompt.
 
-`rede` only reads the repositories. It writes nothing but its own notes and log, in its state folder.
+`rede` only reads the repositories. It writes nothing but its own index, findings and log, in its state
+folder.
+
+`rede` is being redesigned as one session watcher that needs no hooks. See `## Product Direction` in
+`arch.md`.
 
 ## Why
 
-A change in one repository can matter to another, but the agent working in a repository rarely looks outside
-it. `rede` looks for it: a note says why this repository needs to know, and cites the facts that show it.
-A note is advice. The agent that reads it checks its evidence, and asks the Director before it acts on a
-suggested step.
+Work in one session can bear on a choice in another, but the agent in a session rarely looks outside it.
+`rede` looks for it: a finding names the earlier goal and quotes the words that show it. A finding is
+advice. The agent checks its evidence, and asks the Director before it acts on it.
 
 ## Start
 
@@ -37,23 +39,9 @@ the two downloads, about 54 MB in all, and asks once. Press Enter to skip them. 
 `rede doc` to check the library, the model and one offline embedding. It exits nonzero
 when a check fails.
 
-For release notes, Claude Code must be installed and signed in, with `claude` on `PATH`. The repositories sit directly under
-`~/code`, or under the folder that `REDE_ROOT` names.
-
-After a `gavel` release, run:
-
-```sh
-rede event gavel v0.67.0
-```
-
-Then, in a repository the release affects:
-
-```sh
-rede notes
-rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
-```
-
-`rede log` shows what the notes cost and how many proved useful.
+The judge calls Claude Code, which must be installed and signed in, with `claude` on `PATH`. The
+repositories sit under `~/code`, or under the folder that `REDE_ROOT` names. `rede log` shows the judge's
+calls, refusals and spend.
 
 ### Try the session watcher's backtest
 
@@ -108,7 +96,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 
 ```text
 rede v0.1.1
-Advise each repository under one folder on the releases that affect it, read-only
+Point each agent session under one folder to earlier goals that bear on its choice, read-only
 github.com/queone/rede
 
 Usage
@@ -125,17 +113,6 @@ Commands
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  event REPO TAG
-    Read the facts about REPO's release TAG and about each repository under the
-    root that adopts it, make one read-only Claude call, and write a note for each
-    repository that needs to know. REPO must be gavel. Change no repository; write
-    the notes and the log in the state folder.
-
-  notes [-a]
-    Print the open notes for the repository that holds this folder, which must sit
-    directly under the root, that this session has not seen. Record them as seen in
-    the state folder. Print nothing when there is nothing new.
-
   watch
     Stream local matches for allowed folders outside the in-session pilot.
 
@@ -151,12 +128,13 @@ Commands
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan under the root.
 
-  close ID useful|wrong REASON
-    Close note ID as useful or wrong, with REASON. Write the note and the log in
-    the state folder. Watcher IDs begin with W- and also accept late.
+  close W-ID useful|wrong|late REASON
+    Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
+    in the state folder.
 
   log
-    Print events, calls, notes, closes, spend and tracked sessions by client.
+    Print the ledger's call, refusal and spend totals, old release calls included,
+    and tracked sessions by client.
     Read the watcher counts from its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
@@ -175,7 +153,6 @@ Commands
     Print the version. Change no files.
 
 Options
-  -a, --all                  Print every open note, seen or not.
   --transcripts DIR          Also read the transcripts in DIR, such as an archive.
   --cases FILE               Score only the labeled AC versions FILE lists.
   --judge                    Judge each version with a candidate.
@@ -188,22 +165,18 @@ Environment
                              ~/code).
   REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
                              ~/.local/state/rede).
-  REDE_SESSION               The session that reads notes (default
-                             $CLAUDE_CODE_SESSION_ID, else $CODEX_THREAD_ID).
   REDE_MATCH_MIN             The score threshold (default 0.80).
   REDE_BACKTEST_MAX_CHUNKS   The most chunks one backtest embeds (default 50000).
 
 Examples
-  rede event gavel v0.67.0
-  rede notes
-  rede close 3f2a9c1b0d4e useful "updated check.sh before the update"
+  rede close W-3f2a9c1b0d4e5a67 useful "the plan now covers the earlier goal"
   rede log
   rede backtest
   rede backtest --cases held-out.json --judge --max-calls 10
 ```
 
-A session in a sandbox that cannot write the state folder, such as Codex's, still reads its notes, but
-`rede notes` shows them again next time, and `rede close` needs approval to run outside the sandbox.
+A session in a sandbox that cannot write the state folder, such as Codex's, needs approval to run
+`rede close` outside the sandbox.
 
 ## Governance
 

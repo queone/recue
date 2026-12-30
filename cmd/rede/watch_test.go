@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -882,8 +883,8 @@ func TestTheChunkLimitHoldsBeforeEmbedding(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(w.state, watch.ScopeFile)); len(es) != 1 || string(b) != string(scopeBytes) {
 		t.Errorf("the run wrote to the state folder: %d entries", len(es))
 	}
-	// A judged run adds only what a judge call leaves, as rede event's does: its log lines and the log's lock,
-	// the event lock, and the call folder.
+	// A judged run adds only what a judge call leaves: its log lines and the log's lock, the judge lock, and
+	// the call folder.
 	w.okW(nil, "backtest", "--judge", "--max-calls", "1")
 	es, _ = os.ReadDir(w.state)
 	for _, e := range es {
@@ -940,33 +941,145 @@ func TestABadFindingIsDroppedAndLogged(t *testing.T) {
 	}
 }
 
-// AT20
-func TestTheBacktestAndAnEventShareTheCap(t *testing.T) {
+// AT3: two judges race for the day's last call, and exactly one starts. At 30 calls the next judge is refused
+// and logged. The call gets a $2 budget. The test writes the limits out apart from the constants.
+func TestTwoJudgesShareTheCap(t *testing.T) {
 	t.Parallel()
 	w := newWatchWorld(t, ".", "alpha")
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	w.acSession("a1", 30, 10, "@ac plan")
-	w.writeLog(dailyCalls-1, time.Now())
+	// 28 calls today, and one release call an older rede logged today, as it wrote it: 29 in all.
+	w.writeLog(28, time.Now())
+	at := time.Now().UTC().Format(time.RFC3339)
+	f, err := os.OpenFile(filepath.Join(w.state, "log.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	must(t, err)
+	_, err = f.WriteString(`{"time":"` + at + `","kind":"call start","call":"r1","event":"gavel@v1.4.0","model":"opus"}` +
+		"\n" + `{"time":"` + at + `","kind":"call end","call":"r1","event":"gavel@v1.4.0","cost_usd":0.5}` + "\n")
+	must(t, err)
+	must(t, f.Close())
 	var wg sync.WaitGroup
 	outs := make([]string, 2)
 	wg.Go(func() {
 		out, errs, code := w.run([]string{"REDE_FAKE_MODE=stall", "REDE_TEST_CALL_TIMEOUT=5s"}, "backtest", "--judge")
-		outs[0] = fmt.Sprintf("backtest: exit %d\n%s%s", code, out, errs)
+		outs[0] = fmt.Sprintf("first: exit %d\n%s%s", code, out, errs)
 	})
-	// The event starts while the backtest's call runs, so only the shared lock keeps it out.
+	// The second judge starts while the first one's call runs, so only the judge lock keeps it out.
 	waitFile(t, filepath.Join(w.fakeLog, "stall.pids"))
-	out, errs, code := w.run(nil, "event", "gavel", "v1.4.0")
-	outs[1] = fmt.Sprintf("event: exit %d\n%s%s", code, out, errs)
+	out, errs, code := w.run(nil, "backtest", "--judge")
+	outs[1] = fmt.Sprintf("second: exit %d\n%s%s", code, out, errs)
 	wg.Wait()
 	if n := len(w.calls()); n != 1 {
 		t.Errorf("%d calls, want 1", n)
 	}
-	if n := w.countLog(notes.KindCallStart); n != dailyCalls {
-		t.Errorf("%d call starts, want %d", n, dailyCalls)
+	if n := w.countLog(notes.KindCallStart); n != 30 {
+		t.Errorf("%d call starts, want 30", n)
 	}
-	// The event found the lock held, so it reached neither the cap check nor a call.
+	// The second judge found the lock held, so it reached neither the cap check nor a call.
 	if !strings.Contains(outs[1], notes.ErrBusy.Error()) || w.countLog(notes.KindRefusal) != 0 {
-		t.Errorf("the event did not find the lock busy:\n%s", strings.Join(outs, "\n"))
+		t.Errorf("the second judge did not find the lock busy:\n%s", strings.Join(outs, "\n"))
+	}
+	if args := w.calls()[0].Args; !slices.Contains(args, "--max-budget-usd") ||
+		args[slices.Index(args, "--max-budget-usd")+1] != "2" {
+		t.Errorf("the call's budget is not $2: %q", args)
+	}
+	out = w.okW(nil, "backtest", "--judge")
+	if !strings.Contains(out, "the daily cap of 30 calls is reached (30 today)") || len(w.calls()) != 1 ||
+		w.countLog(notes.KindRefusal) != 1 {
+		t.Errorf("at 30 calls: %d calls, %d refusals\n%s", len(w.calls()), w.countLog(notes.KindRefusal), out)
+	}
+	// The cap counts only today's calls: 30 from yesterday leave today's open.
+	w.writeLog(30, time.Now().AddDate(0, 0, -1))
+	if out := w.okW(nil, "backtest", "--judge"); len(w.calls()) != 2 {
+		t.Errorf("a day later: %d calls, want 2\n%s", len(w.calls()), out)
+	}
+}
+
+// gone waits up to five seconds for pid to end.
+func gone(pid int) bool {
+	for range 100 {
+		if syscall.Kill(pid, 0) != nil {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+// AT6, through the judge: a call that outlives its killed rede keeps the judge lock, so the next judge
+// neither calls nor clears the call's folder. Past the call's deadline, the next judge ends the call and
+// clears its folder under the lock.
+func TestAJudgeCallOutlivesItsKilledRede(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, ".", "alpha")
+	twoACs(w)
+	exe, err := os.Executable()
+	must(t, err)
+	first := exec.Command(exe, "backtest", "--judge", "--max-calls", "1")
+	first.Dir = w.root
+	first.Env = append(append(append([]string{}, w.env...), w.extra...), "REDE_TEST_ROLE=rede",
+		"REDE_FAKE_MODE=stall", "REDE_TEST_CALL_TIMEOUT=3s")
+	must(t, first.Start())
+	start := time.Now()
+	waitFile(t, filepath.Join(w.fakeLog, "stall.pids"))
+	first.Process.Kill()
+	first.Wait()
+	orphan := w.calls()[0].Dir
+	out := w.okW(nil, "backtest", "--judge", "--max-calls", "1")
+	if !strings.Contains(out, notes.ErrBusy.Error()) || !strings.Contains(out, "rerun after that") ||
+		len(w.calls()) != 1 {
+		t.Errorf("busy after the kill: %d calls\n%s", len(w.calls()), out)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Errorf("a judge without the lock cleared the running call's folder: %v", err)
+	}
+	time.Sleep(time.Until(start.Add(3500 * time.Millisecond)))
+	w.okW(nil, "backtest", "--judge", "--max-calls", "1")
+	b, err := os.ReadFile(filepath.Join(w.fakeLog, "stall.pids"))
+	must(t, err)
+	for f := range strings.FieldsSeq(string(b)) {
+		if pid, _ := strconv.Atoi(f); !gone(pid) {
+			t.Errorf("stalled process %d still runs", pid)
+		}
+	}
+	if len(w.calls()) != 2 {
+		t.Errorf("%d calls past the deadline, want 2", len(w.calls()))
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("the killed run's call folder remains: %v", err)
+	}
+}
+
+// The judge's call runs with no tools, no settings and no session, in its own folder under the state folder,
+// without the caller's session variables.
+func TestTheJudgeCallIsReadOnlyToolFreeAndAlone(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, ".", "alpha")
+	twoACs(w)
+	var extra []string
+	for _, k := range supervisorVars {
+		extra = append(extra, k+"=supervisor-value")
+	}
+	w.okW(extra, "backtest", "--judge", "--max-calls", "1")
+	c := w.calls()[0]
+	w.checkCallLines(1)
+	want := []string{"-p", "--output-format", "json", "--tools", "", "--safe-mode", "--permission-mode", "plan",
+		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands",
+		"--model", "opus", "--max-budget-usd", "2", "--json-schema", watch.JudgeSchema, "--system-prompt",
+		watch.JudgePrompt}
+	if !slices.Equal(c.Args, want) {
+		t.Errorf("args %q", c.Args)
+	}
+	if len(c.Files) != 0 || filepath.Dir(c.Dir) != filepath.Join(w.state, "calls") ||
+		!strings.HasPrefix(filepath.Base(c.Dir), "call-") {
+		t.Errorf("call folder %s holds %v", c.Dir, c.Files)
+	}
+	if _, err := os.Stat(c.Dir); err == nil {
+		t.Errorf("call folder %s remains", c.Dir)
+	}
+	for _, kv := range c.Env {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(supervisorVars, k) {
+			t.Errorf("%s reached the call", k)
+		}
 	}
 }
 

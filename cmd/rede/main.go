@@ -1,5 +1,5 @@
-// Command rede reads the repositories under one folder and writes reasoned, read-only notes for the ones that
-// a release affects.
+// Command rede watches the Claude and Codex sessions under one folder and, read-only, points a session to an
+// earlier goal that bears on its choice.
 package main
 
 import (
@@ -12,11 +12,11 @@ import (
 	"github.com/queone/rede/internal/embed"
 )
 
-const programVersion = "0.10.1"
+const programVersion = "0.11.0"
 
 const (
 	programName = "rede"
-	description = "Advise each repository under one folder on the releases that affect it, read-only"
+	description = "Point each agent session under one folder to earlier goals that bear on its choice, read-only"
 	programURL  = "github.com/queone/rede"
 )
 
@@ -32,10 +32,9 @@ func (e usageError) Error() string { return e.msg }
 // commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"install": {}, "doc": {}, "event": {}, "hook": {}, "watch-service": {}, "opt-in": {}, "opt-out": {}, "watch": {}, "missed": {},
+	"install": {}, "doc": {}, "hook": {}, "watch-service": {}, "opt-in": {}, "opt-out": {}, "watch": {}, "missed": {},
 	// The embedding child, which help leaves out.
 	embed.WorkerCommand: {},
-	"notes":             {"-a": "all", "--all": "all"},
 	"close":             {},
 	"log":               {},
 	"backtest":          {"--transcripts": "transcripts", "--cases": "cases", "--judge": "judge", "--max-calls": "max-calls"},
@@ -149,24 +148,15 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 		return embed.Serve(os.Stdin, stdout)
 	case "hook", "opt-in", "opt-out", "watch-service", "watch", "missed":
 		return liveCommand(cmd, pos, stdout)
-	case "event":
-		if err := want(cmd, pos, 2, "REPO TAG"); err != nil {
-			return err
-		}
-		return runEvent(pos[0], pos[1], stdout)
-	case "notes":
-		if err := want(cmd, pos, 0, "[-a]"); err != nil {
-			return err
-		}
-		return runNotes(set["all"], stdout, stderr)
 	case "close":
 		if len(pos) < 3 {
-			return want(cmd, pos, 3, "ID useful|wrong REASON")
+			return want(cmd, pos, 3, "W-ID useful|wrong|late REASON")
 		}
-		if strings.HasPrefix(pos[0], "W-") {
-			return liveCommand(cmd, pos, stdout)
+		if !strings.HasPrefix(pos[0], "W-") {
+			return usageError{fmt.Sprintf("rede close takes a watcher finding's ID, which begins with W-, "+
+				"not %q; see: rede help", pos[0])}
 		}
-		return runClose(pos[0], pos[1], strings.Join(pos[2:], " "), stdout)
+		return liveCommand(cmd, pos, stdout)
 	case "log":
 		if err := want(cmd, pos, 0, ""); err != nil {
 			return err
