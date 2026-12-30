@@ -55,7 +55,10 @@ func ownedHook(command, client string) bool {
 	}
 	if len(args) > 0 && args[0] == "env" {
 		args = args[1:]
-		for _, name := range []string{"REDE_ROOT", "REDE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		if len(args) > 0 && strings.HasPrefix(args[0], "REDE_ROOT=") {
+			args = args[1:]
+		}
+		for _, name := range []string{"REDE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 			if len(args) == 0 || !strings.HasPrefix(args[0], name+"=") {
 				return false
 			}

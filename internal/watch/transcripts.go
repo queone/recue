@@ -240,6 +240,7 @@ func (r record) missing() string {
 // Inputs is what one run read from the transcripts: the user's messages, the AC versions, the earliest time
 // read, and each problem that makes the inputs incomplete.
 type Inputs struct {
+	Observed []string
 	Messages []Entry
 	Versions []Version
 	Earliest time.Time
@@ -251,6 +252,9 @@ type Inputs struct {
 // distinct message and version counts once.
 func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives []string) Inputs {
 	var in Inputs
+	if scope.AllRoot != "" {
+		root = "/"
+	}
 	type file struct {
 		path    string
 		archive bool
@@ -362,9 +366,10 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 		r := readTranscript(f.path, root, f.archive, scope)
 		// A transcript whose session's folder is known to be outside the root or the scope is not an input,
 		// so its problems do not count.
-		if r.located && (r.repo == "" || !scope.Allows(r.repo)) {
+		if r.located && !scope.Allows(r.repo) && !slices.ContainsFunc(r.observed, scope.Allows) {
 			continue
 		}
+		in.Observed = append(in.Observed, r.observed...)
 		for _, p := range r.problems {
 			in.Problems = append(in.Problems, f.path+": "+p)
 		}
@@ -375,10 +380,13 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 			}
 		}
 		for _, v := range r.versions {
-			if r.repo == "" || !scope.Allows(v.Repo) {
+			if !scope.Allows(v.Repo) {
 				continue
 			}
-			v.Writer = r.repo
+			if !scope.Allows(v.Writer) {
+				continue
+			}
+			in.Observed = append(in.Observed, v.Repo)
 			k := vkey{v.AC, v.Session, v.Time}
 			if i, ok := seenVer[k]; !ok {
 				seenVer[k] = len(in.Versions)
@@ -399,6 +407,7 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 
 // transcript is what one transcript file gave, and the source of its session.
 type transcript struct {
+	observed []string
 	repo     string
 	located  bool // a record named the session's folder
 	messages []Entry
@@ -418,7 +427,7 @@ func readTranscript(path, root string, archive bool, scope Scope) transcript {
 		return t
 	}
 	defer f.Close()
-	s := session{scope: scope, root: root, calls: map[string]toolCall{}, text: map[string]*string{},
+	s := session{observed: map[string]bool{}, writers: map[string]string{}, scope: scope, root: root, calls: map[string]toolCall{}, text: map[string]*string{},
 		dirty: map[string]time.Time{}, broken: map[string]bool{}}
 	var turn replayTurn
 	r := bufio.NewReaderSize(f, 1<<20)
@@ -456,6 +465,11 @@ func readTranscript(path, root string, archive bool, scope Scope) transcript {
 	}
 	s.endTurn(&t)
 	t.repo, t.located = s.repo, s.located
+	if s.interactive != nil && *s.interactive {
+		for repo := range s.observed {
+			t.observed = append(t.observed, repo)
+		}
+	}
 	return t
 }
 
@@ -464,7 +478,8 @@ func readTranscript(path, root string, archive bool, scope Scope) transcript {
 // or truncating an unverified turn never publishes its messages.
 type replayTurn struct {
 	id               string
-	pending          transcript
+	pending          []record
+	cwd              string
 	waiting, allowed bool
 }
 
@@ -483,20 +498,30 @@ func (turn *replayTurn) step(s *session, r record, line []byte, t *transcript) {
 			s.reply = ""
 		}
 		if r.Type == "turn_context" {
-			turn.allowed = id != "" && s.repo != "" && s.scope.RepoOf(s.root, codexTurnCwd(line)) == s.repo
+			turn.cwd = codexTurnCwd(line)
+			s.repo = s.scope.RepoOf(s.root, turn.cwd)
+			turn.allowed = id != "" && s.scope.Allows(s.repo)
+			if turn.allowed && s.observed != nil {
+				s.observed[s.repo] = true
+			}
 			if turn.allowed {
-				t.messages = append(t.messages, turn.pending.messages...)
+				for _, record := range turn.pending {
+					s.step(record, t)
+				}
 			} else {
 				s.reply = ""
 			}
-			turn.pending = transcript{}
+			turn.pending = nil
 			turn.waiting = false
 		}
 		return
 	}
+	if turn.allowed && s.interactive != nil && *s.interactive && r.Type == "event_msg" {
+		t.versions = append(t.versions, s.patchResult(line, turn.cwd, turn.id, s.repo, s.id, r.Timestamp)...)
+	}
 	if r.Type == "response_item" {
 		if turn.waiting {
-			s.step(r, &turn.pending)
+			turn.pending = append(turn.pending, r)
 		} else if turn.allowed {
 			s.step(r, t)
 		}
@@ -505,7 +530,9 @@ func (turn *replayTurn) step(s *session, r record, line []byte, t *transcript) {
 
 // session is the state of one transcript as it is read.
 type session struct {
-	scope Scope
+	scope    Scope
+	observed map[string]bool
+	writers  map[string]string
 
 	root        string
 	id, repo    string
@@ -534,17 +561,21 @@ func (s *session) step(rec record, t *transcript) {
 		v := *rec.Entrypoint == "cli"
 		s.interactive = &v
 	}
-	if !s.located {
-		s.repo, s.located = s.scope.RepoOf(s.root, rec.Cwd), true
+	if !s.located || s.scope.AllRoot != "" || s.observed != nil {
+		next := s.scope.RepoOf(s.root, rec.Cwd)
+		if s.repo != next {
+			s.reply = ""
+		}
+		s.repo, s.located = next, true
 	}
-	moved := s.scope.AllRoot != "" && s.scope.RepoOf(s.root, rec.Cwd) != s.repo
-	if moved && !s.scope.Allows(s.scope.RepoOf(s.root, rec.Cwd)) {
-		s.reply = ""
-		clear(s.calls)
-		clear(s.text)
-		clear(s.dirty)
-		clear(s.broken)
-		return
+	if s.observed != nil && !rec.IsSidechain {
+		if !s.scope.Allows(s.repo) {
+			s.reply = ""
+			clear(s.calls)
+			clear(s.text)
+			return
+		}
+		s.observed[s.repo] = true
 	}
 	if s.id == "" {
 		s.id = rec.SessionID
@@ -564,14 +595,12 @@ func (s *session) step(rec record, t *transcript) {
 				if in.FilePath != "" && !filepath.IsAbs(in.FilePath) {
 					in.FilePath = filepath.Join(rec.Cwd, in.FilePath)
 				}
-				if rel, err := filepath.Rel(s.root, in.FilePath); err == nil {
-					if _, ok := planPath(s.root, rec.Cwd, in.FilePath, s.repo, s.scope); ok {
-						s.calls[b.ID] = toolCall{name: b.Name, path: filepath.ToSlash(rel), input: b.Input}
-					}
+				if rel, ok := planPath(s.root, rec.Cwd, in.FilePath, s.repo, s.scope); ok {
+					s.calls[b.ID] = toolCall{name: b.Name, path: filepath.ToSlash(rel), input: b.Input, writer: s.repo}
 				}
 			}
 		}
-		if len(parts) > 0 && !moved {
+		if len(parts) > 0 {
 			s.reply = cut(strings.Join(parts, "\n"), maxContext)
 		}
 		return
@@ -596,6 +625,9 @@ func (s *session) step(rec record, t *transcript) {
 			s.broken[c.path] = false
 		}
 		s.dirty[c.path] = rec.Timestamp
+		if s.writers != nil {
+			s.writers[c.path] = c.writer
+		}
 		if s.eachWrite && s.interactive != nil && *s.interactive {
 			repo, _ := acRepo(c.path)
 			s.writeOrder++
@@ -608,7 +640,7 @@ func (s *session) step(rec record, t *transcript) {
 	}
 	if text := userText(rec); text != "" {
 		s.endTurn(t)
-		if !moved && s.interactive != nil && *s.interactive && s.repo != "" {
+		if s.interactive != nil && *s.interactive && s.repo != "" {
 			t.messages = append(t.messages, messageEntries(s.repo, s.id, text, s.reply, rec.Timestamp)...)
 		}
 		s.reply = ""
@@ -628,7 +660,7 @@ func (s *session) endTurn(t *transcript) {
 	sort.Strings(paths)
 	for _, p := range paths {
 		repo, _ := acRepo(p)
-		v := Version{AC: p, Repo: repo, Session: s.id, Time: s.dirty[p]}
+		v := Version{AC: p, Repo: repo, Writer: s.writers[p], Session: s.id, Time: s.dirty[p]}
 		if txt := s.text[p]; txt != nil && !s.broken[p] {
 			v.Text, v.Rebuilt = *txt, true
 		}

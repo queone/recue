@@ -40,9 +40,6 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 		}
 		return s
 	}
-	if s, e := load().Discover(); e != nil || len(s.Sources) != 2 {
-		t.Fatal(s, e)
-	}
 	initRepo(filepath.Join(root, "team", "app"))
 	if e = os.Symlink(outside, filepath.Join(root, "link")); e != nil {
 		t.Fatal(e)
@@ -65,7 +62,7 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	want := map[string]string{"root": ".", "child": "team", "grandchild": "team/app"}
+	want := map[string]string{"root": root, "child": filepath.Join(root, "team"), "grandchild": filepath.Join(root, "team/app"), "outside": outside, "link": outside}
 	check := func(entries []Entry) {
 		t.Helper()
 		got := map[string]string{}
@@ -103,13 +100,7 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 	if load().Allows("team") {
 		t.Fatal("off admitted evidence")
 	}
-	// A boundary inside a parent repository does not grant that parent's files.
-	bound := filepath.Join(root, "collection")
-	initRepo(filepath.Join(bound, "service"))
-	s := Scope{AllRoot: bound}
-	if s.RepoOf(bound, bound) != "" || s.RepoOf(bound, filepath.Join(bound, "service")) != "service" {
-		t.Fatal("enclosing repository crossed boundary")
-	}
+
 }
 
 func TestReplayWaitsForCodexTurnRepository(t *testing.T) {
@@ -131,7 +122,7 @@ func TestReplayWaitsForCodexTurnRepository(t *testing.T) {
 		t.Fatal(e)
 	}
 	result := readTranscript(path, root, true, Scope{AllRoot: root})
-	if len(result.problems) > 0 || len(result.messages) != 1 || result.messages[0].Text != "allowed" {
+	if len(result.problems) > 0 || len(result.messages) != 2 || result.messages[0].Text != "allowed" || result.messages[1].Repo != filepath.Dir(root) {
 		t.Fatal(result.problems, result.messages)
 	}
 }

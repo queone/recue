@@ -19,14 +19,29 @@ var workPath = regexp.MustCompile(`[[:alnum:]_.-]+(?:/[[:alnum:]_.-]+)+`)
 // preceding repository name or a repository-qualified path sets its owner.
 func identifiers(text, repo string, repos []string, validPath func(string) bool) map[string]bool {
 	ids := map[string]bool{}
+	resolve := func(name string) string {
+		var found string
+		for _, r := range repos {
+			if r == name {
+				return r
+			}
+			if filepath.IsAbs(r) && filepath.Base(r) == name {
+				if found != "" {
+					return ""
+				}
+				found = r
+			}
+		}
+		return found
+	}
 	for _, loc := range workID.FindAllStringIndex(text, -1) {
 		prefix := strings.TrimRight(text[:loc[0]], " /:#")
 		words := strings.Fields(prefix)
 		owner := repo
 		if len(words) > 0 {
 			p := strings.Trim(words[len(words)-1], "`(\"")
-			if slices.Contains(repos, p) {
-				owner = p
+			if tree := resolve(p); tree != "" {
+				owner = tree
 			}
 		}
 		ids[path.Join(owner, strings.ToUpper(text[loc[0]:loc[1]]))] = true
@@ -34,7 +49,9 @@ func identifiers(text, repo string, repos []string, validPath func(string) bool)
 	for _, p := range workPath.FindAllString(text, -1) {
 		p = strings.TrimRight(p, ".")
 		first, _, _ := strings.Cut(p, "/")
-		if !slices.Contains(repos, first) {
+		if tree := resolve(first); tree != "" {
+			p = path.Join(tree, strings.TrimPrefix(p, first+"/"))
+		} else {
 			p = path.Join(repo, p)
 		}
 		if validPath(p) {
@@ -76,6 +93,9 @@ func (d LiveData) TurnMatches(root string, turn Version, plan *Version, scope Sc
 	defer tree.Close()
 	paths := map[string]bool{}
 	validPath := func(p string) bool {
+		if scope.AllRoot != "" && filepath.IsAbs(p) {
+			p = strings.TrimPrefix(p, "/")
+		}
 		if !filepath.IsLocal(p) {
 			return false
 		}
@@ -101,7 +121,7 @@ func (d LiveData) TurnMatches(root string, turn Version, plan *Version, scope Sc
 			if e.Session == v.Session || !e.Time.Before(v.Time) || !scope.Allows(e.Repo) || e.Writer != "" && !scope.Allows(e.Writer) || e.Kind == KindWithdrawal {
 				continue
 			}
-			if e.Kind == KindIdea && (e.Repo == v.Repo || !active[ideaKey{e.Repo, e.Idea, e.Time, e.Hash}]) {
+			if e.Kind == KindIdea && (scope.sameRepository(e.Repo, v.Repo) || !active[ideaKey{e.Repo, e.Idea, e.Time, e.Hash}]) {
 				continue
 			}
 			exact := false

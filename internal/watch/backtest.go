@@ -18,7 +18,7 @@ var acPath = regexp.MustCompile(`^(?:(.+)/)?gavel/ac[0-9]+-[^/]*\.md$`)
 // acRepo returns the source that holds the AC at rel, and false when rel is no AC.
 func acRepo(rel string) (string, bool) {
 	m := acPath.FindStringSubmatch(filepath.ToSlash(rel))
-	if m == nil || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
+	if m == nil || (!filepath.IsAbs(rel) && !filepath.IsLocal(rel)) || filepath.Clean(rel) != rel {
 		return "", false
 	}
 	if m[1] == "" {
@@ -29,9 +29,10 @@ func acRepo(rel string) (string, bool) {
 
 // toolCall is a Write, Edit or MultiEdit call on an AC, waiting for its result.
 type toolCall struct {
-	name  string
-	path  string // under the root
-	input json.RawMessage
+	writer string
+	name   string
+	path   string // under the root
+	input  json.RawMessage
 }
 
 type editInput struct {
@@ -144,12 +145,19 @@ func LoadCases(path string) (Cases, error) {
 // millisecond when At has a fraction, else to the second; or the AC's only version when At is unset.
 func (k Case) Pick(vs []Version) (Version, string) {
 	var all []Version
+	var paths []string
 	for _, v := range vs {
-		if v.AC == k.AC {
+		if v.AC == k.AC || (filepath.IsLocal(k.AC) && filepath.IsAbs(v.AC) && strings.HasSuffix(v.AC, "/"+k.AC)) {
+			if !slices.Contains(paths, v.AC) {
+				paths = append(paths, v.AC)
+			}
 			all = append(all, v)
 		}
 	}
 	switch {
+	case len(paths) > 1:
+		slices.Sort(paths)
+		return Version{}, "ambiguous case: " + strings.Join(paths, ", ")
 	case len(all) == 0:
 		return Version{}, "no write to it was found"
 	case k.At == "" && len(all) == 1:

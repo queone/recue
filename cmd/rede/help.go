@@ -13,7 +13,7 @@ const helpBody = `Usage
 
 Commands
   install
-    Register watcher hooks and select off, individual folders, or all repositories.
+    Register watcher hooks and select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
     For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
@@ -35,7 +35,7 @@ Commands
     Follow each running session's transcript. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
-    Record a connection that the watcher missed for a plan under the root.
+    Record a connection that the watcher missed for a plan in scope.
 
   close W-ID useful|wrong|late REASON
     Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
@@ -70,8 +70,7 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  REDE_ROOT                  The folder that holds the repositories (default
-                             ~/code).
+  REDE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
   REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
                              ~/.local/state/rede).
   REDE_MATCH_MIN             The score threshold (default 0.80).

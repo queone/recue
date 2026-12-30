@@ -52,6 +52,7 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 			}
 			if r.Type == "turn_context" {
 				cwd = codexTurnCwd(line)
+				scope = scope.withLine(root, id, cwd, line)
 				if scope.RepoOf(root, cwd) != repo {
 					previous = pair{}
 				}
@@ -62,6 +63,7 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 		}
 		state := previous
 		if client == "claude" {
+			scope = scope.withLine(root, id, r.Cwd, line)
 			if r.SessionID != id || scope.RepoOf(root, r.Cwd) != repo {
 				previous = pair{}
 				continue
@@ -81,6 +83,9 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 			for _, i := range inputs[r.Timestamp.UnixNano()] {
 				if users[i].Hash == textHash(cleaned) {
 					users[i].Context = state.reply
+					if scope.lineKey != "" && (client == "claude" || cwd != "") {
+						users[i].SourceRecord = scope.lineKey
+					}
 					state.user = cleaned
 					state.reply = ""
 				}
@@ -97,6 +102,7 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 			reply := strings.TrimSpace(strings.Join(words, "\n"))
 			if reply != "" && !strings.Contains(reply, PrivateOrigin) && !r.Timestamp.Before(since) {
 				for _, e := range messageEntries(repo, id, reply, cut(state.user, MaxACBytes), r.Timestamp) {
+					e.SourceRecord = scope.lineKey
 					e.Kind = KindAgent
 					e.ID = entryID(KindAgent, e.ID)
 					e.Turn = turn

@@ -195,8 +195,8 @@ func TestFollowRestartJudgesOnce(t *testing.T) {
 	l.crash()
 	second := l.claudeTurn("r1", "alpha", "alpha", "outline it again", "For alpha AC7 omit manifest now?")
 	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	stop := watch.Signal{Client: "claude", Writer: "alpha", Receipt: second, At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "r1", Path: l.claudePath("r1", "alpha"), Cwd: filepath.Join(l.root, "alpha"), Last: "For alpha AC7 omit manifest now?"}}
-	fresh, err := p.receiveStop(stop, "alpha")
+	stop := watch.Signal{Client: "claude", Writer: filepath.Join(l.root, "alpha"), Receipt: second, At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "r1", Path: l.claudePath("r1", "alpha"), Cwd: filepath.Join(l.root, "alpha"), Last: "For alpha AC7 omit manifest now?"}}
+	fresh, err := p.receiveStop(stop, filepath.Join(l.root, "alpha"))
 	must(t, err)
 	if !fresh {
 		t.Fatal("receipt not recorded")
@@ -248,7 +248,7 @@ func TestFollowWritesAndPlanStop(t *testing.T) {
 		d, _ := l.disk.Read()
 		n := 0
 		for _, v := range d.Trail {
-			if v.AC == "alpha/gavel/ac1-x.md" {
+			if v.AC == filepath.Join(l.root, "alpha/gavel/ac1-x.md") {
 				n++
 			}
 		}
@@ -286,10 +286,10 @@ func TestFollowWritesAndPlanStop(t *testing.T) {
 		d, _ := l.disk.Read()
 		patched, idea := false, false
 		for _, v := range d.Trail {
-			patched = patched || v.AC == "alpha/gavel/ac7-manifest.md" && v.Text == "@ac codex plan\n"
+			patched = patched || v.AC == filepath.Join(l.root, "alpha/gavel/ac7-manifest.md") && v.Text == "@ac codex plan\n"
 		}
 		for _, e := range d.TrailEntries {
-			idea = idea || e.Kind == watch.KindIdea && e.Repo == "alpha" && strings.Contains(e.Text, "a new idea")
+			idea = idea || e.Kind == watch.KindIdea && e.Repo == filepath.Join(l.root, "alpha") && strings.Contains(e.Text, "a new idea")
 		}
 		return patched && idea
 	})
@@ -348,12 +348,12 @@ func TestFollowPerLineRepository(t *testing.T) {
 		}
 		writes := map[string]bool{}
 		for _, v := range d.Trail {
-			if v.AC == "beta/gavel/ac1-x.md" && v.Repo == "beta" && v.Writer == "alpha" {
+			if v.AC == filepath.Join(l.root, "beta/gavel/ac1-x.md") && v.Repo == filepath.Join(l.root, "beta") && v.Writer == filepath.Join(l.root, "alpha") {
 				writes[v.Session] = true
 			}
 		}
-		return found["root words of claude"] == "." && found["alpha words of claude"] == "alpha" && found["root words of codex"] == "." && found["alpha words of codex"] == "alpha" &&
-			agents["Noted."] == "." && agents["Done."] == "alpha" && agents["ok x1"] == "." && agents["ok x2"] == "alpha" && writes["mover"] && writes["a"]
+		return found["root words of claude"] == filepath.Join(l.root, ".") && found["alpha words of claude"] == filepath.Join(l.root, "alpha") && found["root words of codex"] == filepath.Join(l.root, ".") && found["alpha words of codex"] == filepath.Join(l.root, "alpha") &&
+			agents["Noted."] == filepath.Join(l.root, ".") && agents["Done."] == filepath.Join(l.root, "alpha") && agents["ok x1"] == filepath.Join(l.root, ".") && agents["ok x2"] == filepath.Join(l.root, "alpha") && writes["mover"] && writes["a"]
 	})
 }
 

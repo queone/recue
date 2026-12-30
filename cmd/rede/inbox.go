@@ -53,6 +53,9 @@ func privateJSON(path string, v any) error {
 }
 func (p pilot) inboxDir() string { return filepath.Join(p.disk.Dir, "turns") }
 func (p pilot) receipt(client, id string, change func(*turnReceipt) error) error {
+	return p.updateReceipt(filepath.Join(p.inboxDir(), notes.RootKey(client+"\x00"+id)+".json"), change)
+}
+func (p pilot) updateReceipt(path string, change func(*turnReceipt) error) error {
 	dir := p.inboxDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -65,7 +68,6 @@ func (p pilot) receipt(client, id string, change func(*turnReceipt) error) error
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, notes.RootKey(client+"\x00"+id)+".json")
 	var rec turnReceipt
 	b, err := os.ReadFile(path)
 	if err == nil {
@@ -80,13 +82,21 @@ func (p pilot) receipt(client, id string, change func(*turnReceipt) error) error
 	}
 	return privateJSON(path, rec)
 }
+func (p pilot) optName(repo string) string {
+	if filepath.IsLocal(repo) && p.state != "" {
+		if _, err := os.Stat(filepath.Join(p.state, "watch", "active.json")); err == nil {
+			repo = filepath.Join(p.root, repo)
+		}
+	}
+	return repo
+}
 func (p pilot) optPath(repo string) string {
-	return filepath.Join(p.disk.Dir, "opt-in", notes.RootKey(repo))
+	return filepath.Join(p.disk.Dir, "opt-in", notes.RootKey(p.optName(repo)))
 }
 func (p pilot) opted(repo string) bool {
 	b, err := os.ReadFile(p.optPath(repo))
 	var name string
-	return err == nil && json.Unmarshal(b, &name) == nil && name == repo
+	return err == nil && json.Unmarshal(b, &name) == nil && name == p.optName(repo)
 }
 func (p pilot) setOpt(path string, enable bool) error {
 	abs, err := filepath.Abs(path)
@@ -109,7 +119,7 @@ func (p pilot) setOpt(path string, enable bool) error {
 		return errors.New("choose a Git work tree")
 	}
 	if enable {
-		return privateJSON(p.optPath(repo), repo)
+		return privateJSON(p.optPath(repo), p.optName(repo))
 	}
 	err = os.Remove(p.optPath(repo))
 	if errors.Is(err, os.ErrNotExist) {

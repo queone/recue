@@ -36,19 +36,20 @@ const (
 // is the agent reply a message answers, kept to read but never quotable as a goal. compass lives in memory for
 // one run only.
 type Entry struct {
-	Writer  string `json:",omitempty"`
-	ID      string
-	Kind    string
-	Repo    string
-	Session string
-	Idea    string
-	Time    time.Time
-	Text    string
-	Full    string // on a goal's first chunk, the whole text of the message or wording
-	Turn    string `json:",omitempty"`
-	Final   bool   `json:",omitempty"`
-	Context string
-	Hash    string
+	SourceRecord string `json:",omitempty"`
+	Writer       string `json:",omitempty"`
+	ID           string
+	Kind         string
+	Repo         string
+	Session      string
+	Idea         string
+	Time         time.Time
+	Text         string
+	Full         string // on a goal's first chunk, the whole text of the message or wording
+	Turn         string `json:",omitempty"`
+	Final        bool   `json:",omitempty"`
+	Context      string
+	Hash         string
 	// Vecs holds one vector per window of Text, each of length 1.
 	Vecs [][]float32
 }

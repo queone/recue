@@ -85,6 +85,9 @@ func newLive(t *testing.T) *liveWorld {
 // start starts the service and waits until its first scan is done.
 func (l *liveWorld) start(options ...string) {
 	l.t.Helper()
+	if scope, err := watch.LoadScope(l.state, l.root); err == nil && scope.AllRoot != "" {
+		l.socket = serviceSocket(filepath.Join(l.state, "watch", "sessions"))
+	}
 	exe, e := os.Executable()
 	must(l.t, e)
 	cmd := exec.Command(exe, "watch-service")

@@ -25,18 +25,19 @@ func MatchMin() float32 {
 
 // Version is one AC version: its text when the write that made it succeeded.
 type Version struct {
-	Order   uint64      `json:",omitempty"` // transcript order among writes sharing a timestamp
-	ToolID  string      `json:",omitempty"`
-	Model   embed.Info  `json:",omitzero"`
-	Vectors [][]float32 `json:",omitempty"`
-	AC      string      // the AC's path under the root
-	Repo    string
-	Session string
-	Writer  string    // the source of the session that wrote it
-	Time    time.Time // the time of the write that made it
-	Text    string
-	Rebuilt bool // false when rede could not rebuild the text
-	Native  bool `json:",omitempty"` // Codex hook evidence independent of a transcript
+	SourceRecord string      `json:",omitempty"`
+	Order        uint64      `json:",omitempty"` // transcript order among writes sharing a timestamp
+	ToolID       string      `json:",omitempty"`
+	Model        embed.Info  `json:",omitzero"`
+	Vectors      [][]float32 `json:",omitempty"`
+	AC           string      // the AC's path under the root
+	Repo         string
+	Session      string
+	Writer       string    // the source of the session that wrote it
+	Time         time.Time // the time of the write that made it
+	Text         string
+	Rebuilt      bool // false when rede could not rebuild the text
+	Native       bool `json:",omitempty"` // Codex hook evidence independent of a transcript
 }
 
 // Scored is one entry and its score against a version.
@@ -64,7 +65,7 @@ func Match(entries []Entry, scope Scope, v Version, vecs [][]float32, min float3
 				continue
 			}
 		case KindIdea:
-			if e.Repo == v.Repo || !inForce[ideaKey{e.Repo, e.Idea, e.Time, e.Hash}] {
+			if scope.sameRepository(e.Repo, v.Repo) || !inForce[ideaKey{e.Repo, e.Idea, e.Time, e.Hash}] {
 				continue
 			}
 		}

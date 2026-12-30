@@ -28,13 +28,17 @@ type setup struct {
 }
 
 func watchSetup() (setup, error) {
-	root, err := rootDir()
-	if err != nil {
-		return setup{}, err
-	}
 	s, err := store(false)
 	if err != nil {
 		return setup{}, err
+	}
+	root := "/"
+	grant, err := watch.LoadScope(s.Dir, "")
+	if err != nil || grant.AllRoot == "" {
+		root, err = rootDir()
+		if err != nil {
+			return setup{}, err
+		}
 	}
 	env := os.Environ()
 	return setup{root: root, state: s.Dir, claudeHome: agent.ClaudeHome(env), codexHome: agent.CodexHome(env),
@@ -77,10 +81,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 	if err != nil {
 		return err
 	}
-	if scope, err = scope.Discover(); err != nil {
-		return err
-	}
-	if len(scope.Sources) == 0 {
+	if scope.AllRoot == "" && len(scope.Sources) == 0 {
 		fmt.Fprintln(stdout, "No repositories in scope.")
 		return nil
 	}
@@ -107,7 +108,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 	in := watch.ReadInputs(ws.root, scope, ws.claudeHome, ws.codexHome, absAll(vals["transcripts"]))
 	problems := in.Problems
 	entries := in.Messages
-	for _, src := range scope.Sources {
+	for _, src := range scope.PlanSources(in.Observed) {
 		es, err := watch.PlanEntries(ws.root, src, start)
 		if err != nil {
 			problems = append(problems, err.Error())

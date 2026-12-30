@@ -132,14 +132,27 @@ func liveFiles(claude, codex string) ([]string, error) {
 // Refresh reads only complete new records. The caller publishes the returned entries
 // and positions together after rechecking scope, outside the hook's request path.
 func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embedder, now time.Time) (LiveData, error) {
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return d, err
-	}
-	root = realRoot
-	scope, err = scope.Discover()
-	if err != nil {
-		return d, err
+	if scope.AllRoot != "" {
+		root = "/"
+		scope.stamps = make(map[string]string)
+		for _, entries := range [][]Entry{d.Compass, d.TrailEntries} {
+			for _, e := range entries {
+				if e.SourceRecord != "" {
+					scope.stamps[e.SourceRecord] = e.Repo
+				}
+			}
+		}
+		for _, v := range d.Trail {
+			if v.SourceRecord != "" {
+				scope.stamps[v.SourceRecord] = v.Writer
+			}
+		}
+	} else {
+		canonical, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return d, err
+		}
+		root = canonical
 	}
 	since := now.Add(-retention)
 	d.Expire(scope, now)
@@ -155,6 +168,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 			cached[e.Text] = e.Vecs
 		}
 	}
+	var observed []string
 	var additions []Entry
 	for _, path := range files {
 		// A transcript that vanished or cannot be identified is skipped, as the follower skips it.
@@ -173,6 +187,14 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		if e != nil || client == "" {
 			continue
 		}
+		if d.Reindex[id] {
+			// Individual grants keyed every folder below a top-level source to that
+			// source. Replace its derived entries when the original transcript exists.
+			d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Session == id })
+			d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool { return e.Session == id })
+			d.Trail = slices.DeleteFunc(d.Trail, func(v Version) bool { return v.Session == id && !v.Native })
+			delete(d.Reindex, id)
+		}
 		// Each line counts for the repository its own folder names, so one transcript can feed several.
 		repos, waiting, e := sourceRepos(&d, path, client, id, launch, root, scope)
 		if e != nil {
@@ -181,6 +203,7 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 		if waiting {
 			d.Incomplete = errAwaitFolder.Error()
 		}
+		observed = append(observed, repos...)
 		for _, repo := range repos {
 			var err error
 			if additions, err = d.refreshSource(path, client, id, repo, root, scope, since, now, additions); err != nil {
@@ -190,7 +213,19 @@ func Refresh(d LiveData, root, claude, codex string, scope Scope, emb embed.Embe
 	}
 	// Read each current plan and replace its previous active wording. Preserve the first
 	// observation time of an unchanged idea across refreshes.
-	for _, repo := range scope.Sources {
+	for _, entry := range d.Compass {
+		observed = append(observed, entry.Repo)
+	}
+	for _, entry := range d.TrailEntries {
+		if entry.Kind == KindAgent {
+			observed = append(observed, entry.Repo)
+		}
+	}
+	for _, v := range d.Trail {
+		observed = append(observed, v.Repo)
+	}
+	d.Sources = scope.PlanSources(observed)
+	for _, repo := range d.Sources {
 		dir := filepath.Join(root, repo)
 		real, e := filepath.EvalSymlinks(dir)
 		if e != nil || real != dir {
@@ -347,7 +382,7 @@ func sourceRepos(d *LiveData, path, client, id, launch, root string, scope Scope
 	if from < 0 || from > 0 && !confirmedSource(path, from, d.SourceHashes[first]) {
 		from = 0
 	}
-	repoOf := map[string]string{}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, err
@@ -410,11 +445,7 @@ func sourceRepos(d *LiveData, path, client, id, launch, root string, scope Scope
 		if !filepath.IsAbs(cwd) {
 			continue
 		}
-		repo, ok := repoOf[cwd]
-		if !ok {
-			repo = scope.RepoOf(root, cwd)
-			repoOf[cwd] = repo
-		}
+		repo := scope.withLine(root, id, cwd, line).RepoOf(root, cwd)
 		if scope.Allows(repo) {
 			found[repo] = true
 		}
@@ -531,19 +562,35 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 				return start, expected, nil, errors.New("turn_context missing absolute cwd")
 			}
 			turn, _ := turnMarker(rec, line)
+			scope = scope.withLine(root, id, cwd, line)
+			source := scope.RepoOf(root, cwd)
 			*cursor = goalCursor{cwd, turn}
+			if scope.AllRoot != "" {
+				cursor.dir = source
+			}
 			if pending != nil {
-				if turn == "" || turn != pending.turn || scope.RepoOf(root, cwd) != repo {
+				if turn == "" || turn != pending.turn || source != repo {
 					out = out[:pending.count]
+				} else {
+					for i := pending.count; i < len(out); i++ {
+						out[i].SourceRecord = scope.lineKey
+					}
 				}
 				pending = nil
 			}
 		}
-		if client == "codex" && pending == nil && (cursor.turn == "" || scope.RepoOf(root, cursor.dir) != repo) {
+		cursorRepo := cursor.dir
+		if scope.AllRoot == "" {
+			cursorRepo = scope.RepoOf(root, cursor.dir)
+		}
+		if client == "codex" && pending == nil && (cursor.turn == "" || cursorRepo != repo) {
 			continue
 		}
-		if client == "claude" && rec.Type == "user" && (!filepath.IsAbs(rec.Cwd) || scope.RepoOf(root, rec.Cwd) != repo) {
-			continue
+		if client == "claude" && rec.Type == "user" {
+			scope = scope.withLine(root, id, rec.Cwd, line)
+			if !filepath.IsAbs(rec.Cwd) || scope.RepoOf(root, rec.Cwd) != repo {
+				continue
+			}
 		}
 		if rec.Timestamp.Before(since) {
 			continue
@@ -556,7 +603,11 @@ func readGoals(path, client, repo, id string, offset int64, expected string, sin
 			text = codexUserText(rec)
 		}
 		if text = cleanGoal(text); text != "" {
-			out = append(out, messageEntries(repo, id, text, "", rec.Timestamp)...)
+			items := messageEntries(repo, id, text, "", rec.Timestamp)
+			for i := range items {
+				items[i].SourceRecord = scope.lineKey
+			}
+			out = append(out, items...)
 			if len(out) >= limit {
 				return offset, "", nil, errors.New("live chunk limit reached")
 			}
@@ -760,6 +811,7 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 				cwd = ""
 				if r.Type == "turn_context" {
 					candidate := codexTurnCwd(line)
+					scope = scope.withLine(root, id, candidate, line)
 					source := scope.RepoOf(root, candidate)
 					if source == repo || scope.Allows(source) {
 						cwd = candidate
@@ -772,13 +824,18 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 				turn, cwd = "", ""
 			}
 			if r.Type == "event_msg" && turn != "" && cwd != "" {
-				t.versions = append(t.versions, s.patchResult(line, cwd, turn, scope.RepoOf(root, cwd), id, r.Timestamp)...)
+				items := s.patchResult(line, cwd, turn, scope.RepoOf(root, cwd), id, r.Timestamp)
+				for i := range items {
+					items[i].SourceRecord = scope.lineKey
+				}
+				t.versions = append(t.versions, items...)
 			}
 			continue
 		}
 		if !r.read {
 			continue
 		}
+		s.scope = scope.withLine(root, id, r.Cwd, line)
 		if r.IsSidechain || !s.inSource(r, repo, id) {
 			continue
 		}
@@ -787,7 +844,8 @@ func replayTrail(input io.Reader, root, repo, id string, since time.Time, scope 
 		t.messages = nil
 		// A write counts for a source only when its own line names that repository.
 		for i := known; i < len(t.versions); i++ {
-			t.versions[i].Writer = scope.RepoOf(root, r.Cwd)
+			t.versions[i].Writer = s.scope.RepoOf(root, r.Cwd)
+			t.versions[i].SourceRecord = s.scope.lineKey
 		}
 	}
 	s.endTurn(&t)
@@ -887,6 +945,12 @@ func (d *LiveData) PublishTrail(snapshot LiveData, root string, now time.Time) e
 		}
 		d.invalidateTranscript(root, repo, id, now, replay)
 	}
+	if len(d.Reindex) > 0 {
+		d.Trail = slices.DeleteFunc(d.Trail, func(v Version) bool {
+			return d.Reindex[v.Session] && !snapshot.Reindex[v.Session] && !v.Native && !d.Open(v)
+		})
+	}
+	d.Reindex = snapshot.Reindex
 	d.MergeTrail(snapshot.Trail)
 	return nil
 }
@@ -939,6 +1003,9 @@ func (d *LiveData) sortTrail() {
 // Read the named regular file through verified directory handles. A link cannot
 // transfer a sibling repository's authority to the root's plan or an AC.
 func readLiveFile(root, rel string) ([]byte, error) {
+	if root == "/" && filepath.IsAbs(rel) {
+		rel = strings.TrimPrefix(rel, "/")
+	}
 	if !filepath.IsLocal(rel) {
 		return nil, errors.New("invalid live path")
 	}

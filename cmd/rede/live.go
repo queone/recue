@@ -33,13 +33,15 @@ func liveSetup() (pilot, error) {
 	if e != nil {
 		return pilot{}, e
 	}
-	dir := filepath.Join(ws.state, "watch", notes.RootKey(ws.root))
-	// macOS sockaddr_un has a short path field. The digest also distinguishes isolated state homes.
-	endpoint := filepath.Join("/tmp", fmt.Sprintf("rede-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock")
-	return pilot{ws, watch.LiveStore{Dir: dir}, endpoint}, nil
+	return activePilot(ws)
 }
 func (p pilot) scope() (watch.Scope, error) {
 	scope, err := watch.LoadScope(p.state, p.root)
+	if err == nil && p.root == "/" && scope.AllRoot == "" && len(scope.Sources) > 0 {
+		if root, e := rootDir(); e != nil || root != p.root {
+			return watch.Scope{}, watch.ErrScopeRoot
+		}
+	}
 	if err != nil && !errors.Is(err, watch.ErrScopeRoot) && p.disk.Paused() == "" {
 		if _, existing := os.Stat(filepath.Join(p.disk.Dir, "current")); existing == nil {
 			if pauseErr := p.disk.Pause("scope", errors.New("scope unavailable")); pauseErr != nil {
@@ -570,6 +572,7 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 				}
 			}
 			d.Paired, d.TrailEntries = idx.Paired, idx.TrailEntries
+			d.Sources = idx.Sources
 			d.SourcePaths = idx.SourcePaths
 			d.Compass, d.Positions, d.SourceHashes, d.Info = idx.Compass, idx.Positions, idx.SourceHashes, idx.Info
 			d.Catchup = time.Since(start)

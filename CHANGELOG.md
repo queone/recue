@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.14.0 | Watch interactive sessions in any folder with the saved all choice (AC13) |
 | 0.13.0 | Read every Claude session, wherever it started |
 | 0.12.0 | Follow Claude and Codex sessions from their transcripts, without hooks (AC12) |
 | 0.11.0 | Retire the release-notes tool; rede close keeps watcher findings (AC11) |

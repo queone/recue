@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`rede` watches the user's Claude Code and Codex sessions under one folder, the root. When one
+`rede` watches the user's interactive Claude Code and Codex sessions. When one
 session's work bears on a choice another session faces, it puts a note with the facts that show it
 into that session. It is read-only: it never edits a repository, approves an action, answers a prompt,
 or starts a session in a repository.
@@ -204,12 +204,10 @@ another session's work bears on a choice that session faces. It stays read-only 
   memory from the declared inputs and writes none of it to disk.
 - Scope: `watch-scope.json` in the state folder, such as `{"sources": [".", "web"]}`, lists folder names
   under the root, with `.` for the root itself. Without the file, `rede backtest` reads nothing and names
-  it. A transcript belongs to the source that holds its session's working folder; one outside the root, or
-  outside `sources`, gives no entry.
+  it. Individual grants admit work in the listed folders. The all-session grant admits every interactive session.
 - Inputs: Claude transcripts under `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`), Codex rollouts
   under `$CODEX_HOME/sessions/` (default `~/.codex`), every `.jsonl` file under each `--transcripts` folder,
-  and each listed source's `plan.md` history. One read gives both the goals and the AC versions; Codex
-  rollouts give goals only. Every copy of a transcript is read, a live one and its archive alike, and each
+  and each listed source's `plan.md` history. One read gives both the goals and the AC versions; all-session replay includes confirmed Codex file changes. Every copy of a transcript is read, a live one and its archive alike, and each
   distinct message and version counts once. Only an interactive session counts: a Claude record must say
   `entrypoint` `cli`, and a Codex session's metadata must name the terminal client (`codex-tui` or
   `codex_cli_rs`) or the desktop app (`Codex Desktop`), started from `cli` or `vscode`, and not as a
@@ -259,7 +257,7 @@ another session's work bears on a choice that session faces. It stays read-only 
 
 The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. It merges
 the five watcher events in Claude Code's settings.json and Codex's hooks.json for clients
-found on PATH. The commands bind the root, state and client homes to absolute paths.
+found on PATH. The commands bind the state and client homes to absolute paths, and the root for individual grants.
 A private install.json in the user's local rede data folder remembers those paths for future installs.
 A retry picks up missing clients and retains existing settings. Resolve any reported settings
 error before retrying. A custom command naming rede is left for the adopter to reconcile.
@@ -283,12 +281,18 @@ Client trust, disabled hooks and sign-in remain under the user's control. Of the
 watcher uses only the prompt; the others stay registered until the installer removes them.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.
-Alternatively, the scope file may hold a single `allRoot` with the chosen directory's canonical
-absolute path. A different root cannot use this grant. Repo identities are relative Git work-tree
-roots, including `.` for the chosen directory's own repository. Each message belongs to the
-innermost work tree that contains its own folder. Live indexing and replay discover later repositories
-and their eligible historical sessions. Discovery skips directory links. Changing scope
-rechecks evidence before a judge call.
+The saved `allRoot` choice admits all interactive sessions, including non-Git folders. Its old path
+locates the first upgrade's store; it never limits observation. The watcher and backtest discover
+plan sources from eligible records. Git identifies the containing work tree. A message outside Git
+keeps its session and folder. A write belongs to its target work tree. Linked work trees share a
+repository for excluding a plan's own ideas. Standalone replay resolves the paths it sees today.
+A backtest case can name the absolute AC path; a relative path must identify one file. Judge
+metadata uses distinct work-tree labels and relative citations. Evidence text stays verbatim.
+
+On first use the upgrade stops the verified legacy owner and upgrades the original store to schema 2.
+The active-store marker points to its receipts, queue and feedback. A concurrent prompt uses the
+same store and service. The ledger keeps started calls, even when shutdown interrupts one. Earlier
+binaries cannot load schema 2. A narrower grant rechecks sources and removes excluded evidence.
 
 ### Live session findings
 

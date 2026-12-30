@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/queone/rede/internal/notes"
 	"github.com/queone/rede/internal/watch"
 )
 
@@ -131,13 +132,16 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 			if tc.outcome == "revoked" {
 				args = append(args, "REDE_FAKE_REVOKE_ON_QUERY=1")
 			}
-			l := startLive(t, args...)
+			l := newLive(t)
 			// This fixture tests a valid whole-directory grant. Other tests cover linked plans.
 			must(t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
 			l.git(l.root, "init", "-q")
-			grant := watch.Scope{AllRoot: l.root}
-			must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": l.root}))
-			p := pilot{root: l.root, state: l.state, disk: l.disk}
+			oldRoot := filepath.Join(l.base, "removed-root")
+			grant := watch.Scope{AllRoot: oldRoot}
+			l.disk.Dir = filepath.Join(l.state, "watch", notes.RootKey(oldRoot))
+			must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": oldRoot}))
+			l.start(args...)
+			p := pilot{root: "/", state: l.state, disk: l.disk}
 			cwd := filepath.Join(l.root, tc.dest)
 			if tc.opt {
 				l.okW(nil, "opt-in", cwd)

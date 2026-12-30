@@ -4,6 +4,20 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.14.0
+
+Decisions:
+
+- Honor the saved `all` choice on upgrade so interactive sessions anywhere contribute evidence without another selection. Keep live judging and delivery opt-in per work tree.
+- Use each message's folder and each write's target to identify its work tree. Outside Git, keep the message with its session and folder.
+- Stop the old watcher before upgrading its store so concurrent hooks share one watcher and keep prior feedback, receipts and call claims.
+- Use distinct work-tree labels in judge citations so equal folder names remain distinguishable without sending their absolute paths.
+
+Risks:
+
+- Older binaries cannot read schema 2 because the upgraded store records sources differently.
+- Stopping the watcher during a judge call can leave a paid call without a finding. Keep its ledger entry to prevent a second charge.
+
 ## v0.13.0
 
 Decisions:
@@ -126,7 +140,7 @@ Decisions:
 Decisions:
 
 - Register watcher hooks during installation so adopters can use either client without editing its settings. Preserve existing hook restrictions on upgrade.
-- Leave observation off until the user chooses individual folders or all Git repositories under one directory. The directory grant includes its root repository and future repositories.
+- Leave observation off until the user chooses individual folders or all Git repositories under one directory. The directory grant includes its root repository and future repositories. (replaced in v0.14.0)
 - Bind the hooks to the selected paths so a client launched from another shell uses the same grant. Keep client trust under user control.
 
 ## v0.3.0

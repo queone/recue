@@ -129,7 +129,7 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 			root = filepath.Join(home, "code")
 		}
 	}
-	choice, err := installAnswer(r, w, "Watch off, individual folders, or all repositories (including future ones and their eligible past sessions)? [Enter keeps current scope] ")
+	choice, err := installAnswer(r, w, "Watch off, individual folders, or all interactive sessions (eligible history and future sessions anywhere, including evidence for judge calls)? [Enter keeps current scope] ")
 	if err != nil {
 		return "", false, err
 	}
@@ -138,7 +138,13 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 	case "":
 	case "off":
 		grant = map[string][]string{"sources": {}}
-	case "all", "individual":
+	case "all":
+		// Retain the original state locator if this install already selected all.
+		var saved struct{ AllRoot string }
+		if json.Unmarshal(old, &saved) == nil && filepath.IsAbs(saved.AllRoot) {
+			root = saved.AllRoot
+		}
+	case "individual":
 		selected, e := installAnswer(r, w, "Directory ["+root+"]: ")
 		if e != nil {
 			return "", false, e
@@ -160,10 +166,10 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 	}
 	if real, e := filepath.EvalSymlinks(root); e == nil {
 		root = real
-	} else if choice == "all" || choice == "individual" {
+	} else if choice == "individual" {
 		return "", false, e
 	}
-	if choice == "all" || choice == "individual" {
+	if choice == "individual" {
 		st, e := os.Stat(root)
 		if e != nil || !st.IsDir() {
 			return "", false, fmt.Errorf("choose an existing directory: %s", root)
@@ -203,7 +209,10 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 		return root, false, nil
 	}
 	scope, err := watch.LoadScope(dir, root)
-	return root, scope.AllRoot != "" || len(scope.Sources) > 0, err
+	if scope.AllRoot != "" {
+		return "", true, err
+	}
+	return root, len(scope.Sources) > 0, err
 }
 
 func install(in io.Reader, out io.Writer) error {
@@ -255,6 +264,9 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	settings := []string{"REDE_ROOT=" + root, "REDE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
+	if root == "" {
+		settings = settings[1:]
+	}
 	saved := map[string]string{}
 	for _, kv := range settings {
 		k, v, _ := strings.Cut(kv, "=")

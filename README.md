@@ -1,6 +1,6 @@
 # rede
 
-`rede` watches the Claude Code and Codex sessions under one folder. When an agent in an opted-in folder
+`rede` watches interactive Claude Code and Codex sessions in any folder. When an agent in an opted-in folder
 stops on a question or an approval, `rede` looks for an earlier goal, in another session or a `plan.md`
 idea, that could change that choice. A cited finding reaches the agent at your next prompt.
 
@@ -24,10 +24,14 @@ Install or upgrade rede and register its watcher with Claude Code and Codex on y
 go run github.com/queone/rede/cmd/rede@latest install
 ```
 
-Choose `all` for the selected directory's own Git repository and every repository below it,
-including future ones. Choose `individual` to list folders, or press Enter on a fresh install
-to leave observation off. An upgrade keeps your choice. Restart your clients and review
-their hook trust settings. Setup prints a command to open the matching `rede watch` terminal.
+Choose `all` to watch interactive sessions anywhere, including work outside Git. Eligible earlier
+messages, replies and plan writes from any folder can supply evidence for an opted-in live judge
+call or an explicit `backtest --judge`. Choose `individual` for a folder list or `off` to disable
+observation. Enter keeps the current choice. Fresh installations start off.
+
+If you already selected `all`, the upgraded binary uses it on first run, including from an old
+prompt hook. The upgrade stops the old watcher and keeps its state. Older binaries cannot read
+the upgraded store. For a new hook installation, restart the clients and review hook trust.
 
 Run `rede install` again after adding a client or changing scope. For the binary alone,
 use `go install github.com/queone/rede/cmd/rede@latest`. See the v0.1 upgrade instructions
@@ -39,9 +43,8 @@ the two downloads, about 54 MB in all, and asks once. Press Enter to skip them. 
 `rede doc` to check the library, the model and one offline embedding. It exits nonzero
 when a check fails.
 
-The judge calls Claude Code, which must be installed and signed in, with `claude` on `PATH`. The
-repositories sit under `~/code`, or under the folder that `REDE_ROOT` names. `rede log` shows the judge's
-calls, refusals and spend.
+The judge calls Claude Code, which must be installed and signed in, with `claude` on `PATH`.
+`rede log` shows calls, refusals and spend.
 
 ### Try the session watcher's backtest
 
@@ -50,7 +53,7 @@ The search runs on the Mac with a small local model; only `--judge` calls Claude
 
 Use `rede install` for the embedding setup.
 
-List the folders under the root whose session work and `plan.md` ideas `rede` may use, `.` for the root
+For individual scope only, list the folders under the root whose session work and `plan.md` ideas `rede` may use, `.` for the root
 itself, in `watch-scope.json` in the state folder:
 
 ```sh
@@ -98,7 +101,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 
 ```text
 rede v0.1.1
-Point each agent session under one folder to earlier goals that bear on its choice, read-only
+Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/rede
 
 Usage
@@ -106,7 +109,7 @@ Usage
 
 Commands
   install
-    Register watcher hooks and select off, individual folders, or all repositories.
+    Register watcher hooks and select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/rede/cmd/rede@latest install.
     For the binary alone, use go install github.com/queone/rede/cmd/rede@latest.
@@ -128,7 +131,7 @@ Commands
     Follow each running session's transcript. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
-    Record a connection that the watcher missed for a plan under the root.
+    Record a connection that the watcher missed for a plan in scope.
 
   close W-ID useful|wrong|late REASON
     Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
@@ -163,8 +166,7 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  REDE_ROOT                  The folder that holds the repositories (default
-                             ~/code).
+  REDE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
   REDE_STATE                 The state folder (default $XDG_STATE_HOME/rede, else
                              ~/.local/state/rede).
   REDE_MATCH_MIN             The score threshold (default 0.80).

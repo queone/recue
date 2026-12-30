@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -51,10 +52,30 @@ type Finding struct {
 // JudgeInput returns the text the judge gets for v and the entries sent, which the scope must still allow.
 func JudgeInput(v Version, sent []Scored) []byte {
 	var b strings.Builder
+	labels := map[string]string{}
+	label := func(repo string) string {
+		if !filepath.IsAbs(repo) {
+			return repo
+		}
+		if labels[repo] == "" {
+			labels[repo] = fmt.Sprintf("%s-%d", filepath.Base(repo), len(labels)+1)
+		}
+		return labels[repo]
+	}
+	if filepath.IsAbs(v.AC) {
+		target, ok := acRepo(v.AC)
+		if ok {
+			rel, _ := filepath.Rel(target, v.AC)
+			v.AC = filepath.Join(label(target), rel)
+		} else {
+			v.AC = filepath.Base(v.AC)
+		}
+	}
 	fmt.Fprintf(&b, "AC %s, written %s:\n\n%s\n\n", v.AC, v.Time.Local().Format("2006-01-02 15:04"),
 		cut(v.Text, MaxACBytes))
 	for i, s := range sent {
-		e := s.Entry
+		e := *s.Entry
+		e.Repo = label(e.Repo)
 		label := "The user's own words"
 		switch e.Kind {
 		case KindAgent:

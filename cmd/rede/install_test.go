@@ -244,10 +244,16 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 	}
 	_, e = run("all\n\n", nil, binary, "install")
 	must(t, e)
-	other := filepath.Join(home, "code")
-	out, e = run("", []string{"REDE_ROOT=" + other}, binary, "backtest")
-	if e == nil || !strings.Contains(out, "directory grant") || strings.Contains(out, "chunks found") {
-		t.Fatal(out, e)
+	// The previously installed root may now be gone. Keeping all must not need it.
+	must(t, os.Rename(root, root+"-moved"))
+	for range 2 {
+		_, e = run("", nil, binary, "install")
+		must(t, e)
+		for _, client := range [][2]string{{cfg, "claude"}, {codex, "codex"}} {
+			if strings.Contains(check(client[0], client[1]), "REDE_ROOT=") {
+				t.Fatal("all hook kept obsolete root")
+			}
+		}
 	}
 	// Observe the environment at the configured executable, after the bootstrap has exited.
 	stub := "#!/bin/sh\nprintf '%s\\n' \"$REDE_ROOT\" \"$REDE_STATE\" \"$1\" \"$2\"\n"
@@ -257,9 +263,7 @@ func TestInstallerBootstrapAndRegistration(t *testing.T) {
 		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 		b, e := cmd.Output()
 		must(t, e)
-		canon, e := filepath.EvalSymlinks(root)
-		must(t, e)
-		if string(b) != fmt.Sprintf("%s\n%s\nhook\n%s\n", canon, stateDir, pair[1]) {
+		if string(b) != fmt.Sprintf("\n%s\nhook\n%s\n", stateDir, pair[1]) {
 			t.Fatal(string(b))
 		}
 	}

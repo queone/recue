@@ -463,7 +463,14 @@ func planPath(root, cwd, path, repo string, scope Scope) (string, bool) {
 		path = filepath.Join(cwd, path)
 	}
 	rel, e := filepath.Rel(root, path)
+	if scope.AllRoot != "" {
+		rel = filepath.Clean(path)
+		root = "/"
+	}
 	r, ok := acRepo(rel)
+	if scope.AllRoot != "" && (!isWorkTree(r) || scope.RepoOf(root, r) != r) {
+		return "", false
+	}
 	if e != nil || !ok || (r != repo && !scope.Allows(r)) {
 		return "", false
 	}

@@ -257,7 +257,7 @@ func TestAtomicLiveStore(t *testing.T) {
 		t.Fatal("limit lost previous state")
 	}
 	s.Limit = 0
-	if e = s.Update(func(d *LiveData) error { d.Schema = 2; return nil }); e != nil {
+	if e = s.Update(func(d *LiveData) error { d.Schema = 99; return nil }); e != nil {
 		t.Fatal(e)
 	}
 	manifest, _ := os.ReadFile(filepath.Join(s.Dir, "current"))

@@ -145,8 +145,8 @@ Highest IE number used: 14
     existing hooks.
   - Scope: read and keep every interactive session on the Mac, wherever it started
     or works. No folder limits what rede reads or keeps.
-    Not yet met: rede still keeps only the lines, replies and writes whose folder is
-    under the root, and counts a write only when its writer's folder is allowed.
+    The saved `all` choice covers this on upgrade. Per-work-tree opt-in still controls live judging
+    and delivery until direct delivery ships.
   - Late notes: a missed prompt hook leaves the receipt's prompt time stale, so the
     next hook can deliver a late note. This is a defect today. Let the follower
     record each prompt's time on the receipt before the hook goes.

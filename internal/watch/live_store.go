@@ -107,12 +107,15 @@ type Miss struct {
 	Time                         time.Time
 }
 type Suppression struct {
-	Offered        time.Time `json:",omitzero"`
-	Repo, GoalRepo string
-	Until          time.Time
+	KeyRoot, KeyGoal string    `json:",omitempty"`
+	Offered          time.Time `json:",omitzero"`
+	Repo, GoalRepo   string
+	Until            time.Time
 }
 
 type LiveData struct {
+	ScopeBase    string          `json:",omitempty"`
+	Reindex      map[string]bool `json:",omitempty"`
 	AllRoot      string          `json:",omitempty"`
 	ReplyKeys    map[string]bool `json:",omitempty"` // Opaque replay keys outlive detailed stop records.
 	Suppressed   map[string]Suppression
@@ -157,7 +160,9 @@ func (d *LiveData) StartPilot() error {
 			return errors.New("pilot reset stopped: decision history exists")
 		}
 	}
+	schema, all := d.Schema, d.AllRoot
 	*d = freshLive()
+	d.Schema, d.AllRoot = schema, all
 	d.Paired = true
 	return nil
 }
@@ -182,7 +187,7 @@ func (s LiveStore) load() (LiveData, string, error) {
 	if err = decodeSegment(b, &d); err != nil {
 		return d, name, err
 	}
-	if d.Schema != 1 {
+	if d.Schema != 1 && d.Schema != 2 {
 		return d, name, fmt.Errorf("unsupported live schema %d", d.Schema)
 	}
 	return d, name, nil
@@ -523,14 +528,26 @@ func (d *LiveData) Expire(scope Scope, now time.Time) {
 	if d.AllRoot != scope.AllRoot {
 		// Folder and work-tree grants can give the same text different owners.
 		// Discard derived evidence before admitting it under the new grant.
-		d.expireSources(Scope{}, now)
+		if d.Schema == 2 && d.AllRoot != "" && scope.AllRoot == "" {
+			d.narrowFeedback(scope)
+		} else if d.Schema == 2 && d.AllRoot == "" && scope.AllRoot != "" && filepath.IsAbs(d.ScopeBase) {
+			d.qualifySources(d.ScopeBase)
+		} else {
+			d.expireSources(Scope{}, now)
+		}
 		d.Incomplete = "waiting for catch-up under changed scope"
 	}
 	d.AllRoot = scope.AllRoot
+	d.ScopeBase = scope.base
+	if scope.AllRoot != "" {
+		d.ScopeBase = "/"
+	}
 	d.expireSources(scope, now)
 }
 func (d *LiveData) expireSources(scope Scope, now time.Time) {
-	d.Sources = slices.Clone(scope.Sources)
+	if scope.AllRoot == "" {
+		d.Sources = slices.Clone(scope.Sources)
+	}
 	cut := now.Add(-retention)
 	d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool {
 		return !scope.Allows(e.Repo) || e.Writer != "" && !scope.Allows(e.Writer) || (e.Kind == KindAgent || e.Kind == KindAC) && e.Time.Before(cut)
@@ -758,7 +775,7 @@ func (d *LiveData) Remember(n Notice) {
 			break
 		}
 	}
-	d.Suppressed[n.repeatKey()] = Suppression{Repo: n.Repo, GoalRepo: n.GoalRepo, Until: until, Offered: n.Offered}
+	d.Suppressed[n.repeatKey()] = Suppression{KeyRoot: d.ScopeBase, KeyGoal: n.GoalRepo, Repo: n.Repo, GoalRepo: n.GoalRepo, Until: until, Offered: n.Offered}
 }
 func (n Notice) repeatKey() string {
 	if n.TurnStatus != "" {
@@ -767,12 +784,46 @@ func (n Notice) repeatKey() string {
 	return entryID(n.AC, n.Origin, n.Wording)
 }
 func (d LiveData) AlreadyOffered(ac string, e Entry) bool {
-	_, ok := d.Suppressed[entryID(ac, e.Goal(), e.Hash)]
-	return ok
+	return d.hasRepeat(Notice{AC: ac, GoalRepo: e.Repo, Origin: e.Goal(), Wording: e.Hash})
+}
+
+// A legacy mark can outlive its notice. Recreate its hash in the naming scheme
+// it was written under, including its original goal owner for nested work trees.
+func (d LiveData) hasRepeat(n Notice) bool {
+	if _, ok := d.Suppressed[n.repeatKey()]; ok {
+		return true
+	}
+	for key, mark := range d.Suppressed {
+		if mark.GoalRepo != n.GoalRepo || mark.KeyRoot == "" || mark.KeyRoot == d.ScopeBase && mark.KeyGoal == n.GoalRepo {
+			continue
+		}
+		candidate := n
+		if _, ok := acRepo(n.AC); ok {
+			path := n.AC
+			if filepath.IsLocal(path) {
+				path = filepath.Join(d.ScopeBase, path)
+			}
+			if mark.KeyRoot != "/" {
+				rel, err := filepath.Rel(mark.KeyRoot, path)
+				if err != nil || !filepath.IsLocal(rel) {
+					continue
+				}
+				path = rel
+			}
+			candidate.AC = path
+		}
+		if idea, ok := strings.CutPrefix(n.Origin, "idea "+n.GoalRepo+" "); ok {
+			candidate.Origin = "idea " + mark.KeyGoal + " " + idea
+		}
+		if candidate.repeatKey() == key {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *LiveData) ReserveNotice(n Notice, at time.Time) bool {
-	if _, exists := d.Suppressed[n.repeatKey()]; exists {
+	if d.hasRepeat(n) {
 		return false
 	}
 	n.Offered = at

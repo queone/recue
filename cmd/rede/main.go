@@ -1,4 +1,4 @@
-// Command rede watches the Claude and Codex sessions under one folder and, read-only, points a session to an
+// Command rede watches the Claude and Codex interactive sessions and, read-only, points a session to an
 // earlier goal that bears on its choice.
 package main
 
@@ -12,11 +12,11 @@ import (
 	"github.com/queone/rede/internal/embed"
 )
 
-const programVersion = "0.13.0"
+const programVersion = "0.14.0"
 
 const (
 	programName = "rede"
-	description = "Point each agent session under one folder to earlier goals that bear on its choice, read-only"
+	description = "Point interactive agent sessions to earlier goals that bear on their choices, read-only"
 	programURL  = "github.com/queone/rede"
 )
 

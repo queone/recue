@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,6 +46,20 @@ func store(create bool) (notes.Store, error) {
 func runLog(stdout io.Writer) error {
 	s, err := store(false)
 	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "watch", "missing-opt-ins.json"))
+	if err == nil {
+		var missing []string
+		if err = json.Unmarshal(b, &missing); err != nil {
+			return err
+		}
+		for _, path := range missing {
+			if _, err := os.Stat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(stdout, "Missing opted-in work tree:", path)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	sum, err := s.Sum()
