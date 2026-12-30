@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -442,19 +441,10 @@ func waitFile(t *testing.T, p string) {
 	t.Fatalf("%s did not appear", p)
 }
 
-// gone waits up to five seconds for pid to end.
-// AT1, AT4: the retired release commands are unknown, recue close takes only watcher IDs, the state an older
-// recue left stays as it was, and the release-notes package is gone.
-func TestRemovedCommandsAreUnknownAndOldStateIsKept(t *testing.T) {
+// recue close takes only watcher IDs, and the state an older recue left stays as it was.
+func TestOlderStateIsKeptAndCloseTakesOnlyWatcherIDs(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	for _, args := range [][]string{{"start"}, {"send"}, {"wait"}, {"answer"}, {"list"}, {"stop"}, {"serve"},
-		{"event", "gavel", "v1.0.0"}, {"notes"}, {"notes", "-a"}} {
-		_, errs, code := w.recueIn(w.root, nil, args...)
-		if code != 2 || !strings.Contains(errs, fmt.Sprintf("recue: unknown command %q; see: recue help", args[0])) {
-			t.Errorf("%v: %d %q", args, code, errs)
-		}
-	}
 	// An open release note, its seen set, and the files of an older host.
 	const id = "3f2a9c1b0d4e"
 	note := filepath.Join("events", notes.RootKey(w.root), "gavel@v1.4.0", id+".json")
@@ -473,12 +463,9 @@ func TestRemovedCommandsAreUnknownAndOldStateIsKept(t *testing.T) {
 			t.Errorf("%s changed: %q %v", p, b, err)
 		}
 	}
-	if _, err := os.Stat("../../internal/gather"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("internal/gather remains: %v", err)
-	}
 }
 
-// AT2: recue log counts an old release call with the judge's calls, and prints no event, note or close count.
+// AT2: recue log counts an old release call with the judge's calls.
 func TestLogSumsOldAndNewCallsAndSpend(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -505,13 +492,6 @@ func TestLogSumsOldAndNewCallsAndSpend(t *testing.T) {
 	want := "calls           3 (0 of unknown cost)\ncalls refused   1\nspend           $0.79\n"
 	if !strings.HasPrefix(out, want) {
 		t.Errorf("recue log printed\n%s\nwant it to start with\n%s", out, want)
-	}
-	for line := range strings.SplitSeq(out, "\n") {
-		for _, word := range []string{"events", "notes", "closed"} {
-			if strings.HasPrefix(line, word) {
-				t.Errorf("recue log prints %q", line)
-			}
-		}
 	}
 }
 
@@ -544,18 +524,6 @@ func TestHelpAndVersion(t *testing.T) {
 			t.Errorf("help lacks %q", want)
 		}
 	}
-	// AT1: help names neither retired command.
-	for _, gone := range []string{"recue event", "recue notes", "-a, --all", "RECUE_SESSION"} {
-		if strings.Contains(plain, gone) {
-			t.Errorf("help still names %q", gone)
-		}
-	}
-	for line := range strings.SplitSeq(plain, "\n") {
-		if row, ok := strings.CutPrefix(line, "  "); ok && (row == "event" || row == "notes" ||
-			strings.HasPrefix(row, "event ") || strings.HasPrefix(row, "notes ")) {
-			t.Errorf("help has a retired command row %q", line)
-		}
-	}
 	if strings.Index(plain, "\nUsage\n") > strings.Index(plain, "\nCommands\n") ||
 		strings.Index(plain, "\nOptions\n") > strings.Index(plain, "\nExamples\n") {
 		t.Error("help sections are out of order")
@@ -574,8 +542,12 @@ func TestHelpAndVersion(t *testing.T) {
 		t.Errorf("README Usage block starts with %q, not a recue version line", blockVersion)
 	}
 	for _, args := range [][]string{{"bogus"}, {"close", "W-1"}, {"log", "-x"}} {
-		if _, errs, code := w.recueIn(w.root, nil, args...); code != 2 || !strings.Contains(errs, "recue help") {
+		_, errs, code := w.recueIn(w.root, nil, args...)
+		if code != 2 || !strings.Contains(errs, "recue help") {
 			t.Errorf("%v: %d %q", args, code, errs)
+		}
+		if args[0] == "bogus" && !strings.Contains(errs, `recue: unknown command "bogus"; see: recue help`) {
+			t.Errorf("bogus does not name the unknown command: %q", errs)
 		}
 	}
 }

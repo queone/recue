@@ -110,7 +110,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 ### Usage
 
 ```text
-recue v0.15.3
+recue v0.15.4
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 

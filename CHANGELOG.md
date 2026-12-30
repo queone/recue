@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.15.4 | AC15 Tests drop checks that retired release commands stay gone |
 | 0.15.3 | Update gavel shared files to v0.95.0 |
 | 0.15.2 | Update gavel shared files to v0.93.0 |
 | 0.15.1 | Drop Codex turns that end without a folder, so coverage completes |

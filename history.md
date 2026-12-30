@@ -4,6 +4,13 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.15.4
+
+Decisions:
+
+- Tests no longer prove that the retired release commands and release notes stay gone, by gavel's test rule.
+  The kept old state stays tested.
+
 ## v0.15.1
 
 Decisions:
