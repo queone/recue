@@ -4,6 +4,24 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.17.0
+
+Decisions:
+
+- Open each note with a header line, its time and `recue private-origin`, so Claude Code's folded message
+  shows only that line.
+- Send notes to Claude Code in its `<cross-session-message>` form, named `recue`, because its terminal then
+  hides the client's long safety text.
+- Tell the agent to answer other requests as usual, since a note can arrive with an unrelated prompt.
+- Keep matching the older `[recue private-origin]`, because old notes stay in transcripts.
+
+Risks:
+
+- Claude Code does not document that form. A version without it would show tags and the long text, but the
+  note would still arrive.
+- A reply that shows a note and answers another request stays out of the evidence whole.
+- The last review round's two fixes had no reviewer pass. Tests cover them.
+
 ## v0.16.0
 
 Decisions:

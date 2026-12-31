@@ -84,7 +84,8 @@ func dial(socket string, limit time.Duration) (net.Conn, error) {
 }
 
 // Claude writes note as one message line to a Claude session's inbox socket. The client sends no reply, so Sent
-// means that its socket took the whole line.
+// means that its socket took the whole line. The note goes in the client's own form for a message with a named
+// sender, so its terminal shows the note's first line and folds the rest.
 func Claude(socket, note string) (Result, error) {
 	type message struct {
 		Role    string `json:"role"`
@@ -96,7 +97,7 @@ func Claude(socket, note string) (Result, error) {
 	if err := enc.Encode(struct {
 		Type    string  `json:"type"`
 		Message message `json:"message"`
-	}{"user", message{"user", note}}); err != nil {
+	}{"user", message{"user", "<cross-session-message from-name=\"recue\">\n" + note + "\n</cross-session-message>"}}); err != nil {
 		return Unsent, err
 	}
 	con, err := dial(socket, ClaudeLimit)

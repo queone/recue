@@ -484,7 +484,7 @@ func TestFollowHooksIgnoredButPrompt(t *testing.T) {
 	stop := watch.Signal{Client: "claude", Writer: "alpha", Receipt: "end-out", At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "outside", Cwd: alpha}}
 	_, err := p.receiveStop(stop, "alpha")
 	must(t, err)
-	readyNote(t, p, stop, watch.PrivateOrigin+" a note for outside", ".")
+	readyNote(t, p, stop, watch.NoteHeader(stop.At)+"\na note for outside", ".")
 	out := l.hook("claude", watch.Hook{Event: "UserPromptSubmit", ID: "outside", Cwd: alpha, Path: filepath.Join(l.base, "elsewhere", "outside.jsonl")})
 	if !strings.Contains(out, "a note for outside") {
 		t.Fatal(out)

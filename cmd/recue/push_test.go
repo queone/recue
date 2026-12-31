@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,7 +56,7 @@ func (l *liveWorld) appServer(socket string) {
 	must(l.t, os.Symlink(socket, link))
 }
 
-const testNote = watch.PrivateOrigin + " a cited note"
+const testNote = "2026-12-31 18:34:52 recue private-origin\na cited note"
 
 // ended writes a turn in alpha that ends on a question, records its receipt and gives its turn end.
 func (l *liveWorld) ended(client, id string) watch.Signal {
@@ -172,7 +174,7 @@ func TestPushClaudeEndToEnd(t *testing.T) {
 		Message struct{ Role, Content string }
 	}
 	must(t, json.Unmarshal([]byte(got[0]), &m))
-	if m.Type != "user" || m.Message.Role != "user" || !strings.HasPrefix(m.Message.Content, watch.PrivateOrigin) || !strings.Contains(m.Message.Content, "keep manifest") || strings.Count(got[0], "\n") != 1 || !strings.HasSuffix(got[0], "\n") {
+	if m.Type != "user" || m.Message.Role != "user" || !strings.HasPrefix(m.Message.Content, "<cross-session-message from-name=\"recue\">\n20") || !strings.Contains(m.Message.Content, " recue private-origin\n") || !strings.Contains(m.Message.Content, "keep manifest") || strings.Count(got[0], "\n") != 1 || !strings.HasSuffix(got[0], "\n") {
 		t.Fatal(got[0])
 	}
 	d, err := l.disk.Read()
@@ -190,6 +192,86 @@ func TestPushClaudeEndToEnd(t *testing.T) {
 	}
 	if out := l.hook("claude", watch.Hook{Event: "UserPromptSubmit", ID: "r1", Cwd: filepath.Join(l.root, "alpha")}); out != "" {
 		t.Fatal("the hook gave the note again:", out)
+	}
+}
+
+// inForm is a note as the push to Claude Code puts it, in the client's form for a named sender.
+func inForm(note string) string {
+	return "<cross-session-message from-name=\"recue\">\n" + note + "\n</cross-session-message>"
+}
+
+// inboxNote waits for the one message to a fake inbox and gives its text.
+func inboxNote(t *testing.T, inbox *pushtest.Inbox) string {
+	t.Helper()
+	until(t, func() bool { return len(inbox.Got()) == 1 })
+	var m struct{ Message struct{ Content string } }
+	must(t, json.Unmarshal([]byte(inbox.Got()[0]), &m))
+	return m.Message.Content
+}
+
+// Each way to give a note keeps its text. Only the push to Claude puts it in the client's form.
+func TestNoteOnEachWay(t *testing.T) {
+	t.Parallel()
+	note := noteText(time.Now(), sampleFinding())
+	for _, client := range []string{"claude", "codex"} {
+		for _, way := range []string{"push", "hook"} {
+			t.Run(client+" "+way, func(t *testing.T) {
+				t.Parallel()
+				l := newLive(t)
+				inbox, server := pushtest.NewInbox(t), pushtest.NewAppServer(t, pushtest.Accept)
+				id := map[string]string{"claude": "r1", "codex": "a"}[client]
+				l.inbox("r1", inbox.Socket)
+				l.appServer(server.Socket)
+				sig := l.ready(client, id)
+				must(t, l.runner().receipt(client, id, func(r *turnReceipt) error { r.Note = note; return nil }))
+				got, want := "", note
+				switch {
+				case way == "hook":
+					got = l.ask(sig)
+				case client == "claude":
+					must(t, l.runner().pushNote(client, id))
+					got, want = inboxNote(t, inbox), inForm(note)
+				default:
+					must(t, l.runner().pushNote(client, id))
+					var item struct{ Content []struct{ Text string } }
+					must(t, json.Unmarshal(server.Notes()[0].Items[0], &item))
+					got = item.Content[0].Text
+				}
+				if got != want {
+					t.Fatalf("got\n%s\nwant\n%s", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A ready receipt that v0.16.0 wrote, with only its names, paths and times filled in, still gives its own note.
+func TestReceiptFromV0160(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	saved, err := os.ReadFile(filepath.Join("testdata", "v0.16.0", "ready-receipt.json"))
+	must(t, err)
+	var old struct{ Note string }
+	must(t, json.Unmarshal(saved, &old))
+	if !strings.HasPrefix(old.Note, "[recue private-origin] ") {
+		t.Fatal(old.Note)
+	}
+	inbox := pushtest.NewInbox(t)
+	for _, id := range []string{"pushed", "hooked"} {
+		sig := l.ready("claude", id)
+		write(t, l.runner().receiptPath("claude", id), strings.NewReplacer("@SESSION", id, "@KEY", sig.Receipt, "@NOTICE", noticeOf(sig),
+			"@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(saved)))
+		if id == "hooked" {
+			if got := l.ask(sig); got != old.Note {
+				t.Fatalf("the hook gave %q", got)
+			}
+			continue
+		}
+		l.inbox(id, inbox.Socket)
+		must(t, l.runner().pushNote("claude", id))
+		if got := inboxNote(t, inbox); got != inForm(old.Note) {
+			t.Fatalf("pushed %q", got)
+		}
 	}
 }
 
@@ -872,41 +954,80 @@ func liveRunner(t *testing.T, client, id string) (*runner, string) {
 	return r, files[0]
 }
 
-// pushLive pushes a fixed note through pushable, the check and choice of socket that the service uses, and
-// waits until done accepts what the transcript gained, which its read function reads anew each time.
-func pushLive(t *testing.T, client, id string, done func(read func() string) bool) {
+// pushLive pushes a note with an invented finding through pushable, the check and choice of socket that the
+// service uses. It gives the note and a function that reads the records the transcript has gained since.
+func pushLive(t *testing.T, client, id string) (string, func() []liveRecord) {
 	t.Helper()
 	r, path := liveRunner(t, client, id)
 	stop, err := lastTurnEnd(path, client, id)
 	must(t, err)
 	before, err := os.Stat(path)
 	must(t, err)
-	note := fmt.Sprintf("%s This is a delivery test from recue, sent at %s. Show this line to the user and do nothing else.", watch.PrivateOrigin, time.Now().Format(time.DateTime))
+	note := noteText(time.Now(), sampleFinding())
 	late, send, why := r.pushable(turnReceipt{Client: client, Session: id, Repo: "/", Sources: []string{"/"}, Stop: time.Now(), Note: note, Event: &stop})
 	if late || why != nil {
 		t.Fatalf("the session is not idle, or cannot be reached: late %v, %v", late, why)
 	}
 	result, err := send()
 	t.Logf("result: %s %v", result, err)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func() string {
+	must(t, err)
+	return note, func() (out []liveRecord) {
 		f, err := os.Open(path)
 		must(t, err)
+		defer f.Close()
 		_, err = f.Seek(before.Size(), io.SeekStart)
 		must(t, err)
 		added, err := io.ReadAll(f)
-		f.Close()
 		must(t, err)
-		return string(added)
-	}
-	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		if strings.Contains(read(), "delivery test from recue") && done(read) {
-			return
+		for line := range strings.SplitSeq(string(added), "\n") {
+			var r liveRecord
+			if json.Unmarshal([]byte(line), &r) == nil {
+				out = append(out, r)
+			}
 		}
+		return out
 	}
-	t.Fatal("the note never reached the transcript as expected")
+}
+
+// liveRecord is what the live tests read of a transcript record, from either client.
+type liveRecord struct {
+	Type, Subtype string
+	IsMeta        bool
+	Origin        struct{ Kind, Name, Body string }
+	Message       struct {
+		ID         string
+		StopReason string `json:"stop_reason"`
+		Content    json.RawMessage
+	}
+	Payload struct {
+		Type, Role, Phase string
+		Content           []liveBlock
+	}
+}
+
+type liveBlock struct{ Type, Text string }
+
+// shownOnce checks what an agent wrote in the turn with a pushed note: its final reply has each line of the
+// finding once and not the line for the agent, and its earlier text has none. It gives the rest of the reply.
+func shownOnce(t *testing.T, earlier, final, note string) (rest string) {
+	t.Helper()
+	lines := strings.Split(note, "\n")
+	rest = final
+	for i, line := range lines {
+		want := 1
+		if i == len(lines)-1 {
+			want = 0
+		}
+		if n := strings.Count(final, line); n != want {
+			t.Errorf("the final reply has it %d times, want %d: %s", n, want, line)
+		}
+		if strings.Contains(earlier, line) {
+			t.Errorf("shown before the final reply: %s", line)
+		}
+		rest = strings.ReplaceAll(rest, line, "")
+	}
+	t.Logf("before the final reply:\n%s\nthe final reply:\n%s", earlier, final)
+	return rest
 }
 
 // lastTurnEnd finds the last turn end in a transcript.
@@ -935,58 +1056,104 @@ func lastTurnEnd(path, client, id string) (watch.Signal, error) {
 	return stop, err
 }
 
-// AT15 [Manual]: RECUE_LIVE_CLAUDE_SESSION names an idle Claude session, which shows the note.
+// [Manual]: RECUE_LIVE_CLAUDE_SESSION names an idle Claude session. The note comes from recue, and the agent shows
+// it and runs nothing.
 func TestLiveClaudePush(t *testing.T) {
 	id := os.Getenv("RECUE_LIVE_CLAUDE_SESSION")
 	if id == "" {
 		t.Skip("set RECUE_LIVE_CLAUDE_SESSION to an idle session's ID")
 	}
-	pushLive(t, "claude", id, func(read func() string) bool {
-		for line := range strings.SplitSeq(read(), "\n") {
-			var r struct {
-				Type   string
-				IsMeta bool
-				Origin struct{ Kind string }
-			}
-			if strings.Contains(line, "delivery test from recue") && json.Unmarshal([]byte(line), &r) == nil && r.Type == "user" {
-				if !r.IsMeta || r.Origin.Kind != "peer" {
-					t.Fatalf("the note does not look like another session's message: meta %v, origin %q", r.IsMeta, r.Origin.Kind)
+	note, read := pushLive(t, "claude", id)
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		named, done := false, false
+		var ids, texts []string // each assistant message of the turn
+		for _, r := range read() {
+			if r.Type == "user" && r.Origin.Kind == "peer" {
+				if named = r.IsMeta && r.Origin.Name == "recue" && r.Origin.Body == note; !named {
+					t.Fatalf("the note did not come from recue as it is: %+v", r.Origin)
 				}
-				return true
+			}
+			var blocks []liveBlock
+			if r.Type == "assistant" && json.Unmarshal(r.Message.Content, &blocks) == nil {
+				for _, b := range blocks {
+					if b.Type == "tool_use" {
+						t.Fatal("the turn ran a tool")
+					}
+					if len(ids) == 0 || ids[len(ids)-1] != r.Message.ID {
+						ids, texts = append(ids, r.Message.ID), append(texts, "")
+					}
+					texts[len(texts)-1] += b.Text
+				}
+			}
+			if done = named && r.Subtype == "turn_duration"; done {
+				break
 			}
 		}
-		return false
-	})
+		if done && len(texts) > 0 {
+			last := len(texts) - 1
+			shownOnce(t, strings.Join(texts[:last], "\n"), texts[last], note)
+			return
+		}
+	}
+	t.Fatal("the session never finished a turn with the note")
 }
 
-// AT16 [Manual]: RECUE_LIVE_CODEX_THREAD names an idle Codex session on the shared app server. Its next turn
-// shows the note.
+// [Manual]: RECUE_LIVE_CODEX_THREAD names an idle Codex session on the shared app server. The note starts no turn.
+// The user then asks the session what 17 times 3 is, and the reply shows the note and answers.
 func TestLiveCodexPush(t *testing.T) {
 	id := os.Getenv("RECUE_LIVE_CODEX_THREAD")
 	if id == "" {
 		t.Skip("set RECUE_LIVE_CODEX_THREAD to an idle session's ID")
 	}
-	pushLive(t, "codex", id, func(read func() string) bool {
-		time.Sleep(3 * time.Second)
-		items := 0
-		for line := range strings.SplitSeq(read(), "\n") {
-			var r struct {
-				Type    string
-				Payload struct{ Type, Role string }
+	note, read := pushLive(t, "codex", id)
+	time.Sleep(3 * time.Second)
+	items := 0
+	for _, r := range read() {
+		if r.Type == "turn_context" || r.Payload.Type == "task_started" {
+			t.Fatal("the note started a turn")
+		}
+		if r.Type == "response_item" && r.Payload.Role == "developer" && len(r.Payload.Content) == 1 && r.Payload.Content[0].Text == note {
+			items++
+		}
+	}
+	if items != 1 {
+		t.Fatalf("%d new developer items hold the note", items)
+	}
+	fmt.Println("Now ask the Codex session: What is 17 times 3?")
+	for end := time.Now().Add(5 * time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		asked, done, earlier, final := false, false, "", ""
+		for _, r := range read() {
+			if r.Type == "response_item" && r.Payload.Role == "user" {
+				asked = slices.ContainsFunc(r.Payload.Content, func(b liveBlock) bool { return strings.Contains(b.Text, "What is 17 times 3?") })
 			}
-			_ = json.Unmarshal([]byte(line), &r)
-			if r.Type == "turn_context" || r.Payload.Type == "task_started" {
-				t.Fatal("the note started a turn")
+			if r.Type == "response_item" && strings.HasSuffix(r.Payload.Type, "_call") {
+				t.Fatal("the turn ran a tool")
 			}
-			if r.Type == "response_item" && r.Payload.Type == "message" && r.Payload.Role == "developer" && strings.Contains(line, "delivery test from recue") {
-				items++
+			if r.Type == "response_item" && r.Payload.Role == "assistant" {
+				for _, b := range r.Payload.Content {
+					if r.Payload.Phase == "final_answer" {
+						final += b.Text
+					} else {
+						earlier += b.Text
+					}
+				}
+			}
+			if r.Payload.Type == "task_complete" {
+				if !asked {
+					t.Fatal("another prompt came first")
+				}
+				done = true
+				break
 			}
 		}
-		if items != 1 {
-			t.Fatalf("%d new developer items hold the note", items)
+		if done {
+			if !regexp.MustCompile(`(?:^|[^\w.-])51(?:$|[^\w.]|\.(?:\D|$))`).MatchString(shownOnce(t, earlier, final, note)) {
+				t.Error("the agent did not answer the prompt")
+			}
+			return
 		}
-		return true
-	})
+	}
+	t.Fatal("the session finished no turn")
 }
 
 // deadSocket leaves a socket file that no process listens on.

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,11 +27,23 @@ func MaxChunks() int {
 const (
 	KindAgent      = "agent"
 	KindAC         = "ac"
-	PrivateOrigin  = "[recue private-origin]"
 	KindMessage    = "message"    // words the user typed in a session
 	KindIdea       = "idea"       // one wording of a plan.md idea
 	KindWithdrawal = "withdrawal" // a plan.md idea that was removed
 )
+
+// noteMark matches the marker in recue's own notes: the header line's time and name, or the bracket that notes
+// had up to v0.16.0.
+var noteMark = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} recue private-origin(?:[^\p{L}\p{M}\p{N}_-]|$)|\[recue private-origin\]`)
+
+// NoteHeader is the first line of a note made at a time. It names the source and says that the note holds
+// private evidence.
+func NoteHeader(at time.Time) string {
+	return at.Local().Format(time.DateTime) + " recue private-origin"
+}
+
+// holdsNote reports whether text repeats a note from recue, which is never evidence.
+func holdsNote(text string) bool { return noteMark.MatchString(text) }
 
 // Entry is one compass entry, one chunk of a goal. Text is the user's own words or the idea's wording; Context
 // is the agent reply a message answers, kept to read but never quotable as a goal. compass lives in memory for

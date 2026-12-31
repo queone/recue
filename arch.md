@@ -87,7 +87,8 @@ another session's work bears on a choice that session faces. It stays read-only 
 - Delivery: a note goes to an inbox under the session ID. The note tells the agent to show it and wait
   before acting on the user's choice. A note ready only after the user replies is late.
   - Claude Code: recue writes the note as one JSON line to the session's inbox socket, the one
-    cross-session messaging uses; its path is in the session's per-process file. An idle session
+    cross-session messaging uses; its path is in the session's per-process file. The note goes in the
+    client's `<cross-session-message>` form, which names `recue` as the sender. An idle session
     starts a turn with it; a busy one runs it when the current turn ends. Claude labels it as a
     message from another session, never as the user's input or approval. Channels are not used:
     with telemetry off, the client fetches no feature flags and ignores the channel flag.
@@ -369,9 +370,21 @@ again. The finding decides after a crash: one left at `sending` becomes `unconfi
 pushed when the service starts. A newer turn's receipt is never changed by an older send. A pushed finding
 records when it was sent; only the prompt hook records a display.
 
-A note that waits for the hook enters `hookSpecificOutput.additionalContext` at the next prompt. Every note
-carries the marker `[recue private-origin]`, and the agent shows the finding and waits for the user before
-acting. The prompt's arrival sets the deadline: a late note cannot enter a later prompt. A note follows its
+A note that waits for the hook enters `hookSpecificOutput.additionalContext` at the next prompt. Every new
+note opens with a header line, its local time and `recue private-origin`. The question, the open choice, the gap
+and the evidence follow, one line each. The last line tells the agent to show those lines once, wait for the
+answer before it acts on that choice, answer any other request as usual, and keep private plans out of public writes.
+
+A pushed note goes to Claude Code in the client's `<cross-session-message>` form, with `recue` as the sender.
+The terminal then shows the header and folds the rest; the agent still gets the client's safety text for such
+messages. The form is not in the client's public documentation. A version without it would show the tags and
+that text. Codex shows nothing until the agent does.
+
+A user message or a reply that holds the header's time and name, or the `[recue private-origin]` that notes
+opened with up to v0.16.0, is never evidence. A reply that shows a note and answers another request is left out
+whole.
+
+The prompt's arrival sets the deadline: a late note cannot enter a later prompt. A note follows its
 session into any folder the scope covers. The turn that a pushed note starts holds no user words, so it is
 not judged and cannot cause another note. The install grant applies at search, send and delivery. `recue log`
 shows the turn status without requiring the user to read the note.

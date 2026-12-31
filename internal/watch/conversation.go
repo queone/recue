@@ -107,7 +107,7 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 				}
 			}
 			reply := strings.TrimSpace(strings.Join(words, "\n"))
-			if reply != "" && !strings.Contains(reply, PrivateOrigin) && !r.Timestamp.Before(since) {
+			if reply != "" && !holdsNote(reply) && !r.Timestamp.Before(since) {
 				for _, e := range messageEntries(repo, id, reply, cut(state.user, MaxACBytes), r.Timestamp) {
 					e.SourceRecord = scope.lineKey
 					e.Kind = KindAgent

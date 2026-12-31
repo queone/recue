@@ -87,8 +87,9 @@ Work as usual. When an agent in Claude Code or Codex ends a turn with a question
 watcher searches other sessions for evidence that could change your answer. It covers every session in the
 scope you chose at install. At most 30 such turns a day get a judge call.
 
-A ready finding goes straight into the session, marked `[recue private-origin]`. An idle Claude Code session
-starts a turn to show it. Codex shows it on its next turn. The agent asks you before it acts on it. If you
+A ready finding goes straight into the session as a short note, which opens with its time and
+`recue private-origin`. An idle Claude Code session starts a turn: you see "Message from @recue", then the
+agent shows the note. Codex shows it on its next turn. The agent asks you before it acts on it. If you
 have already replied, the finding counts as late and is not sent. When recue cannot reach a session, the
 finding waits for your next prompt there.
 
@@ -112,7 +113,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 ### Usage
 
 ```text
-recue v0.16.0
+recue v0.17.0
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 

@@ -263,7 +263,7 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 		return id != "" && strings.Contains(l.turns(), "turn one ready")
 	})
 	note := l.prompt("two")
-	if !strings.Contains(note, "keep manifest") || !strings.Contains(note, watch.PrivateOrigin) {
+	if !strings.Contains(note, "keep manifest") || !strings.Contains(note, " recue private-origin") {
 		t.Fatal(note)
 	}
 	if again := l.prompt("three"); again != "" {

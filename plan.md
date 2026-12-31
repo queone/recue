@@ -158,6 +158,10 @@ Highest IE number used: 15
     unseen. Accepted in v0.12.0.
   - Relative Codex paths: a file change with a relative path that arrives before its
     turn's folder is dropped. None has been seen.
+  - Split replies: Claude can save one reply as several transcript records, and recue
+    checks each record alone for a note's header. When an agent shows the header in one
+    and the finding in another, the second becomes evidence. Read the records of one
+    reply together.
   - Store reloads: the service reloads its whole store, about 200 ms each, several
     times a minute while a session works. Measure its share of CPU before fixing.
   - Tests:
@@ -166,19 +170,3 @@ Highest IE number used: 15
     - The upgrade test writes the old store with today's code, not a v0.11.0 binary.
     - No live-path test covers unchanged goals or a missed hook since the legacy
       cases were removed.
-
-- IE15: Make a pushed note shorter to read. In a live Claude test, a one-line note
-  appeared with about eight lines around it, and the agent then repeated the note.
-  - Claude Code writes the text around it: "Another Claude session sent a message" and
-    a paragraph on what a peer may ask. It adds this to every message on the inbox
-    socket. Check whether a field in the message, or another inbox message type,
-    shortens or hides it. If neither does, recue cannot change it.
-  - recue writes the note. Cut its marker and instructions to the fewest words, and put
-    the finding and its question first. Recue uses the marker to leave its own notes
-    out of the evidence, so a new marker must still do that, and old notes must still
-    match.
-  - Codex shows the note only through the agent's reply to the next prompt. In a live
-    test the agent showed the note and did not answer that prompt, as the test note
-    asked. A real note tells the agent to wait for the user before acting on a choice.
-    Word it so that the agent still answers a prompt that has nothing to do with the
-    finding.

@@ -30,7 +30,7 @@ func TestClaudeLine(t *testing.T) {
 	if got, err := Claude(inbox.Socket, "a <note> & \"quote\"\nline two"); got != Sent || err != nil {
 		t.Fatal(got, err)
 	}
-	want := `{"type":"user","message":{"role":"user","content":"a <note> & \"quote\"\nline two"}}` + "\n"
+	want := `{"type":"user","message":{"role":"user","content":"<cross-session-message from-name=\"recue\">\na <note> & \"quote\"\nline two\n</cross-session-message>"}}` + "\n"
 	for range 100 {
 		if len(inbox.Got()) > 0 {
 			break

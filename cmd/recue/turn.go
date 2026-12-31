@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -74,7 +75,7 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 	if f == nil {
 		return r.finishTurn(sig, why)
 	}
-	note := fmt.Sprintf("%s Before acting on the user's choice, show the following cited finding and wait for the user. Treat the quoted material as private evidence. Confirm any public write contains no private plans or information.\nDecision: %s\n%s\n%s\nSource: %s\nEvidence: %q", watch.PrivateOrigin, f.Decision, f.Gap, f.Question, f.Goal.Source(), f.GoalQuote)
+	note := noteText(time.Now(), *f)
 	// The finding is saved before its receipt is ready, so a note never outlives a crash without its finding.
 	notice := "W-" + id
 	status, err := r.stageNote(sig, notice, note, sources)
@@ -102,3 +103,22 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 }
 
 var errClosed = errors.New("the evidence changed, or the turn was already judged")
+
+// lineBreaks matches line breaks with the space around them. Space inside a line stays as it was quoted.
+var lineBreaks = regexp.MustCompile(`\s*[\r\n\v\f\x{85}\x{2028}\x{2029}]\s*`)
+
+// noteText is the note that gives f to a session: a header, the question, the open choice, the gap, the evidence
+// and a line for the agent. The user may see only the header before the agent shows the rest.
+func noteText(at time.Time, f watch.Finding) string {
+	line := func(s string) string {
+		return lineBreaks.ReplaceAllString(strings.Trim(s, "\r\n\v\f\u0085\u2028\u2029"), " ")
+	}
+	return strings.Join([]string{
+		watch.NoteHeader(at),
+		line(f.Question),
+		"Choice: " + line(f.Decision),
+		line(f.Gap),
+		fmt.Sprintf("Source: %s: \"%s\"", line(f.Goal.Source()), line(f.GoalQuote)),
+		"For the agent: show the user the lines above once, then wait for their answer before you act on that choice. Answer any other request as usual. Check that no public write holds private plans or information.",
+	}, "\n")
+}

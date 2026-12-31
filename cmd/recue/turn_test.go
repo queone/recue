@@ -61,7 +61,7 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 				}
 				_, err := p.receiveStop(stop, "a")
 				must(t, err)
-				note := watch.PrivateOrigin + " source session cited"
+				note := watch.NoteHeader(time.Now()) + "\nsource session cited"
 				readyNote(t, p, stop, note, "b")
 				prompt := stop
 				prompt.At = time.Now()
@@ -223,9 +223,42 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 			prompt.At = time.Now()
 			out, err := p.recordHook(prompt, grant)
 			must(t, err)
-			if !strings.Contains(out, watch.PrivateOrigin) || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
+			if !strings.Contains(out, " recue private-origin\n") || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
 				t.Fatalf("the hook gave %q", out)
 			}
 		})
+	}
+}
+
+// sampleFinding is an invented finding whose open choice only its decision names.
+func sampleFinding() watch.Finding {
+	return watch.Finding{
+		Decision:  "whether to run\n`echo recue-sample`",
+		Goal:      &watch.Entry{Kind: watch.KindMessage, Repo: "sam\nple", Session: "0123456789", Time: time.Date(2026, 12, 30, 9, 12, 0, 0, time.Local)},
+		Gap:       "The plan runs it.\n\nAn earlier session asked to leave it out.",
+		Question:  "Does that\nstill hold?",
+		GoalQuote: "  leave the \"sample\"\n  print(\"a  b\") out\u2028",
+	}
+}
+
+// A note is a header, four lines of the finding and one line for the agent.
+func TestNoteText(t *testing.T) {
+	t.Parallel()
+	want := `2026-12-31 18:34:52 recue private-origin
+Does that still hold?
+Choice: whether to run ` + "`echo recue-sample`" + `
+The plan runs it. An earlier session asked to leave it out.
+Source: sam ple session 01234567, 2026-12-30 09:12: "  leave the "sample" print("a  b") out"
+For the agent: show the user the lines above once, then wait for their answer before you act on that choice. Answer any other request as usual. Check that no public write holds private plans or information.`
+	at := time.Date(2026, 12, 31, 18, 34, 52, 0, time.Local)
+	for _, at := range []time.Time{at, at.UTC()} {
+		if got := noteText(at, sampleFinding()); got != want {
+			t.Fatalf("got\n%s\nwant\n%s", got, want)
+		}
+	}
+	long := sampleFinding()
+	long.GoalQuote = strings.Repeat("every word stays ", 100)
+	if got := noteText(at, long); !strings.Contains(got, long.GoalQuote+"\"\n") {
+		t.Fatal("the quote was cut")
 	}
 }

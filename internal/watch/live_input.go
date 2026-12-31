@@ -64,7 +64,7 @@ var noticeHeader = regexp.MustCompile(`^W-[a-f0-9]{16}(?:[[:space:]]|$)`)
 
 func cleanGoal(s string) string {
 	s = pasted.ReplaceAllString(s, "")
-	if strings.Contains(s, PrivateOrigin) || strings.Contains(s, "<pasted_content") || strings.Contains(s, "recue question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
+	if holdsNote(s) || strings.Contains(s, "<pasted_content") || strings.Contains(s, "recue question") || strings.Contains(s, "W-") && strings.Contains(s, "Evidence:") {
 		return ""
 	}
 	var lines []string

@@ -41,7 +41,7 @@ func TestTurnBranchPairing(t *testing.T) {
 	add("assistant", "fork", "u", "remove the preview?")
 	add("user", "choice", "a", "yes")
 	add("assistant", "done", "choice", "kept it")
-	add("assistant", "relay", "done", PrivateOrigin+" private citation")
+	add("assistant", "relay", "done", NoteHeader(at)+"\nprivate citation")
 	data := []byte(strings.Join(rows, "\n") + "\n")
 	file := filepath.Join(root, "session.jsonl")
 	if err := os.WriteFile(file, data, 0600); err != nil {
@@ -238,5 +238,54 @@ func TestExactMatchSlotsAndPaths(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"latest", "strongest", "semantic1", "semantic2", "semantic3"}) {
 		t.Fatal(ids)
+	}
+}
+
+// A user message or a reply that repeats a note is no evidence. Talk about the marker's words is.
+func TestNoteIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 31, 18, 34, 52, 0, time.Local)
+	for text, kept := range map[string]int{
+		NoteHeader(at) + "\nShould the manifest stay?":                    0,
+		"> `" + NoteHeader(at) + "`\n> Should the manifest stay?":         0,
+		"[2026-12-31 18:34:52 recue private-origin] Should it stay?":      0,
+		"[recue private-origin] Before acting on the user's choice, show": 0,
+		"Should the manifest stay?":                                       1,
+		"Why does recue private-origin open each note in the manifest?":   1,
+		"2026-12-31 18:34:52 recue private-original is another name":      1,
+		"2026-12-31 18:34:52 recue private-origin\u00e9 is another name":  1,
+	} {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(rows ...string) (string, []byte) {
+			var b []byte
+			for i, words := range rows {
+				kind := []string{"user", "assistant"}[i%2]
+				row, err := json.Marshal(map[string]any{"type": kind, "uuid": fmt.Sprint("r", i), "parentUuid": fmt.Sprint("r", i-1), "cwd": root, "sessionId": "s", "timestamp": at,
+					"message": map[string]string{"role": kind, "content": words, "stop_reason": "end_turn"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = append(append(b, row...), '\n')
+			}
+			file := filepath.Join(root, fmt.Sprint(len(rows), ".jsonl"))
+			if err := os.WriteFile(file, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return file, b
+		}
+		scope := Scope{Sources: []string{"."}}
+		file, _ := read(text)
+		var cursor goalCursor
+		if _, _, goals, err := readGoals(file, "claude", ".", "s", 0, "", time.Time{}, 99, root, &cursor, scope); err != nil || len(goals) != kept {
+			t.Errorf("user message %q: %d entries, want %d, %v", text, len(goals), kept, err)
+		}
+		file, b := read("look at it", text)
+		hash := sha256.Sum256(b)
+		if agents, err := conversation(file, "claude", ".", "s", root, scope, int64(len(b)), hex.EncodeToString(hash[:]), time.Time{}, nil); err != nil || len(agents) != kept {
+			t.Errorf("reply %q: %d entries, want %d, %v", text, len(agents), kept, err)
+		}
 	}
 }
