@@ -14,13 +14,12 @@ import (
 	"github.com/queone/recue/internal/watch"
 )
 
-// grantAll grants the whole root, opts alpha in, and writes an earlier root session that wants a manifest.
+// grantAll grants every session and writes an earlier root session that wants a manifest.
 func (l *liveWorld) grantAll() {
 	l.t.Helper()
 	must(l.t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
 	l.git(l.root, "init", "-q")
 	must(l.t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": l.root}))
-	l.okW(nil, "opt-in", filepath.Join(l.root, "alpha"))
 	at := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
 	l.claudeSession("source", ".", "cli", user(at, "remember this"), reply(at, "For alpha AC7 keep manifest"))
 }
@@ -255,7 +254,7 @@ func TestFollowWritesAndPlanStop(t *testing.T) {
 		return n
 	}
 	l.claudeTurn("w", "alpha", "alpha", "draft it", "Drafted.", writeAC("t1", "@ac omit manifest\n", false)...)
-	until(t, func() bool { return versions() == 1 && strings.Contains(l.turns(), "local match only") })
+	until(t, func() bool { return versions() == 1 && strings.Contains(l.turns(), "no question") })
 	if len(l.calls()) != 0 {
 		t.Fatal("a write was judged")
 	}
@@ -485,7 +484,7 @@ func TestFollowHooksIgnoredButPrompt(t *testing.T) {
 	stop := watch.Signal{Client: "claude", Writer: "alpha", Receipt: "end-out", At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "outside", Cwd: alpha}}
 	_, err := p.receiveStop(stop, "alpha")
 	must(t, err)
-	must(t, p.finishTurn(stop, "alpha", "", watch.PrivateOrigin+" a note for outside", []string{"."}))
+	readyNote(t, p, stop, watch.PrivateOrigin+" a note for outside", ".")
 	out := l.hook("claude", watch.Hook{Event: "UserPromptSubmit", ID: "outside", Cwd: alpha, Path: filepath.Join(l.base, "elsewhere", "outside.jsonl")})
 	if !strings.Contains(out, "a note for outside") {
 		t.Fatal(out)

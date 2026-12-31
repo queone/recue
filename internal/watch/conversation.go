@@ -58,6 +58,13 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 				}
 			}
 		}
+		if !r.read && client == "claude" && r.UUID != "" {
+			// An attachment or system record between a prompt and its reply passes the prompt on. A message
+			// from another session is a meta user record, so it passes nothing.
+			if state, ok := branches[r.ParentUUID]; ok {
+				branches[r.UUID] = state
+			}
+		}
 		if !r.read || r.IsSidechain || r.IsMeta || r.IsCompactSummary {
 			continue
 		}

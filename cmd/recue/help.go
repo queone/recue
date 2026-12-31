@@ -22,17 +22,12 @@ Commands
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  watch
-    Stream local matches for allowed folders outside the in-session pilot.
-
-  opt-in PATH | opt-out PATH
-    Enable or clear in-session findings for this Git work tree.
-
   hook claude|codex
-    Take a client hook. Only a prompt is used; it can collect a ready note.
+    Take a client hook. Only a prompt is used; it can collect a note that was not pushed.
 
   watch-service
-    Follow each running session's transcript. A prompt hook starts this service.
+    Follow each running session's transcript, and push each ready note into its
+    session. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan in scope.

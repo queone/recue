@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.16.0 | AC16: push each note into its Claude or Codex session when ready; end opt-in |
 | 0.15.6 | Update gavel to v0.98.0 |
 | 0.15.5 | Update gavel to v0.97.0 |
 | 0.15.4 | AC15 Tests drop checks that retired release commands stay gone |

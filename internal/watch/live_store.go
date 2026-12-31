@@ -580,7 +580,7 @@ func (d *LiveData) expireSources(scope Scope, now time.Time) {
 		}
 	}
 	for id, n := range d.Notices {
-		if !n.Offered.IsZero() && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) {
+		if !n.Offered.IsZero() && n.TurnStatus != "sending" && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) {
 			d.Remember(n)
 		}
 		revoked := false
@@ -820,32 +820,6 @@ func (d LiveData) hasRepeat(n Notice) bool {
 		}
 	}
 	return false
-}
-
-func (d *LiveData) ReserveNotice(n Notice, at time.Time) bool {
-	if d.hasRepeat(n) {
-		return false
-	}
-	n.Offered = at
-	d.Notices[n.ID] = n
-	d.Remember(n)
-	return true
-}
-
-// An interrupted or partial write can have been seen. Only its owner can
-// release a reservation, and only on a confirmed zero-byte write.
-func (d *LiveData) ReleaseUnwritten(reserved Notice, at time.Time) {
-	if n, ok := d.Notices[reserved.ID]; ok {
-		if !n.Offered.Equal(at) || !n.Displayed.IsZero() {
-			return
-		}
-		n.Offered = time.Time{}
-		d.Notices[n.ID] = n
-	}
-	key := reserved.repeatKey()
-	if mark, ok := d.Suppressed[key]; ok && mark.Offered.Equal(at) {
-		delete(d.Suppressed, key)
-	}
 }
 
 func (d *LiveData) SkipOpen(now time.Time, why string) {

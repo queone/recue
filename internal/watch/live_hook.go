@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -511,11 +512,6 @@ func StillCurrent(root string, v Version) bool {
 	return e == nil && string(b) == v.Text
 }
 
-func (d LiveData) NoticeCurrent(root string, n Notice) bool {
-	v := d.openVersion(n.Session)
-	return v != nil && v.AC == n.AC && v.Time.Equal(n.Write) && StillCurrent(root, *v)
-}
-
 type TranscriptBoundary struct {
 	Device uint64
 	Inode  uint64
@@ -711,7 +707,82 @@ func turnMarker(r record, line []byte) (string, bool) {
 	return event.Payload.Turn, r.Type == "turn_context" || event.Payload.Type == "task_started"
 }
 
-// NoLaterInput is the last check before a call or display. A queued or missed hook
+// ErrNoTurnEnd means a transcript does not show the end of the turn that was asked for.
+var ErrNoTurnEnd = errors.New("the transcript does not show the turn's end")
+
+// AfterTurn reads what follows the turn that ended with stop, in file order: whether the user has typed since,
+// and the folder the session is in now. It finds the turn by its end record's own ID, never by time. An error
+// means that the transcript gives no proof either way.
+func AfterTurn(stop Signal) (typed bool, folder string, err error) {
+	key := stop.Receipt
+	if stop.Client == "codex" {
+		key = stop.Hook.Turn
+	}
+	if key == "" {
+		return false, "", ErrNoTurnEnd
+	}
+	f, err := os.Open(stop.Hook.Path)
+	if err != nil {
+		return false, "", err
+	}
+	defer f.Close()
+	folder = stop.Hook.Cwd
+	found := false
+	for reader := bufio.NewReader(f); ; {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			switch {
+			case len(line) > 0:
+				return false, "", errors.New("the transcript's last line is incomplete")
+			case !found:
+				return false, "", ErrNoTurnEnd
+			}
+			return typed, folder, nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		if len(bytes.TrimSpace(line)) == 0 || !found && !bytes.Contains(line, []byte(key)) {
+			continue
+		}
+		var at struct {
+			Type, Subtype, UUID, Cwd string
+			SessionID                string `json:"sessionId"`
+			IsSidechain              bool   `json:"isSidechain"`
+			Payload                  struct {
+				Type string
+				Turn string `json:"turn_id"`
+			}
+		}
+		if !found {
+			if json.Unmarshal(line, &at) == nil {
+				found = stop.Client == "claude" && at.Type == "system" && at.Subtype == "turn_duration" && at.UUID == key ||
+					stop.Client == "codex" && at.Type == "event_msg" && at.Payload.Type == "task_complete" && at.Payload.Turn == key
+			}
+			continue
+		}
+		r, err := parseRecord(line)
+		if err != nil {
+			return false, "", err
+		}
+		if missing := r.missing(); missing != "" {
+			return false, "", fmt.Errorf("record missing %s", missing)
+		}
+		if genuineUserInput(r) {
+			typed = true
+		}
+		if stop.Client == "codex" {
+			// Only the user starts a Codex turn.
+			if turn, start := turnMarker(r, line); start && turn != key {
+				typed = true
+			}
+		} else if json.Unmarshal(line, &at) == nil && at.SessionID == stop.Hook.ID && !at.IsSidechain && filepath.IsAbs(at.Cwd) {
+			folder = at.Cwd
+		}
+	}
+}
+
+// NoLaterInput checks a verified plan stop's transcript. A queued or missed hook
 // must not turn an already answered plan into an open decision. An unreadable tail
 // gives no proof. Only the part after this stop can close it.
 func NoLaterInput(root string, c Client) bool { return laterInputReason(root, c) == "" }

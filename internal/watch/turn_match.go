@@ -61,19 +61,32 @@ func identifiers(text, repo string, repos []string, validPath func(string) bool)
 	return ids
 }
 
+// CompletedTurn gives the reply that ended the turn which sig closes: the session's latest final reply by then,
+// with sig's words. An older turn that ended with the same words never stands in for it. A reply to no user
+// words, such as one to a message from another session, gives nothing, and neither do two replies with the same
+// time and words when either one answers no user words.
 func (d LiveData) CompletedTurn(sig Signal) *Entry {
+	var own time.Time
+	unprompted := false
 	var best *Entry
 	for i := range d.TrailEntries {
 		e := &d.TrailEntries[i]
-		if e.Kind != KindAgent || !e.Final || e.Session != sig.Hook.ID || e.Time.After(sig.At) || e.Context == "" || strings.TrimSpace(e.Full) != strings.TrimSpace(sig.Hook.Last) {
+		if e.Kind != KindAgent || !e.Final || e.Session != sig.Hook.ID || e.Time.After(sig.At) || e.Time.Before(own) {
 			continue
 		}
 		if sig.Client == "codex" && (sig.Hook.Turn == "" || sig.Hook.Turn != e.Turn) {
 			continue
 		}
-		if best == nil || e.Time.After(best.Time) {
-			best = e
+		if e.Time.After(own) {
+			own, best, unprompted = e.Time, nil, false
 		}
+		if strings.TrimSpace(e.Full) != strings.TrimSpace(sig.Hook.Last) {
+			continue
+		}
+		best, unprompted = e, unprompted || e.Context == ""
+	}
+	if unprompted {
+		return nil
 	}
 	return best
 }

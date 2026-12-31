@@ -54,6 +54,25 @@ func TestTurnBranchPairing(t *testing.T) {
 	}
 }
 
+// A turn that no user words started never borrows an older reply with the same words, also at the same time.
+func TestCompletedTurnIsItsOwn(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	sig := Signal{Client: "claude", At: at.Add(time.Second), Hook: Hook{ID: "s", Last: "Which one?"}}
+	reply := func(context string, at time.Time) Entry {
+		return Entry{Kind: KindAgent, Final: true, Session: "s", Time: at, Full: "Which one?", Context: context}
+	}
+	old, peer := reply("outline it", at), reply("", at)
+	for name, entries := range map[string][]Entry{"old first": {old, peer}, "peer first": {peer, old}, "peer later": {old, reply("", at.Add(time.Millisecond))}} {
+		if got := (LiveData{TrailEntries: entries}).CompletedTurn(sig); got != nil {
+			t.Errorf("%s: %+v", name, *got)
+		}
+	}
+	if got := (LiveData{TrailEntries: []Entry{peer, reply("again", at.Add(time.Millisecond))}}).CompletedTurn(sig); got == nil || got.Context != "again" {
+		t.Error("the user's own turn gives nothing")
+	}
+}
+
 func TestRootPlanOwner(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())

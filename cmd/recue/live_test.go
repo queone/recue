@@ -188,8 +188,6 @@ func (l *liveWorld) send(id, turn, event, plan string) {
 	appendTo(l.t, path, b.String())
 }
 func (l *liveWorld) plan(turn string) {
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	must(l.t, p.setOpt(filepath.Join(l.root, "alpha"), true))
 	l.send("a", turn, "UserPromptSubmit", "")
 	l.send("a", turn, "PostToolUse", "@ac omit manifest "+turn)
 	l.send("a", turn, "Stop", "")
@@ -246,42 +244,6 @@ func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
 	if len(l.calls()) != 1 || strings.Contains(l.lastInput(), "private pending goal") {
 		t.Fatal("wrong recovery or scope")
-	}
-}
-
-type interruptedTerminal int
-
-func (w interruptedTerminal) Write([]byte) (int, error) { return int(w), io.ErrClosedPipe }
-
-// localPlan sends session a's turn with a plan write in alpha, which is not opted in.
-func (l *liveWorld) localPlan(turn string) {
-	l.send("a", turn, "UserPromptSubmit", "")
-	l.send("a", turn, "PostToolUse", "@ac omit manifest "+turn)
-	l.send("a", turn, "Stop", "")
-}
-
-func TestReconnectAfterFailedTerminalWrite(t *testing.T) {
-	t.Parallel()
-	for _, count := range []int{0, 1} {
-		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			l := startLive(t, conflict)
-			l.localPlan("one")
-			until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
-			p := pilot{root: l.root, state: l.state, disk: l.disk}
-			if p.show(interruptedTerminal(count)) == nil {
-				t.Fatal("terminal failure hidden")
-			}
-			var after bytes.Buffer
-			must(t, p.show(&after))
-			must(t, p.show(&after))
-			want := 0
-			if count == 0 {
-				want = 1
-			}
-			if strings.Count(after.String(), "Local matches") != want || len(l.calls()) != 0 {
-				t.Fatalf("reconnect after %d bytes: %q, %d calls", count, after.String(), len(l.calls()))
-			}
-		})
 	}
 }
 
@@ -442,19 +404,6 @@ func TestUnsafeSocketDirectory(t *testing.T) {
 	must(t, os.Chmod(dir, 0755))
 	if e := privateEndpoint(filepath.Join(dir, "socket")); e == nil {
 		t.Fatal("would send hook into publicly owned namespace")
-	}
-}
-func TestLiveWithdrawnGoalBeforeDisplay(t *testing.T) {
-	t.Parallel()
-	l := startLive(t, conflict)
-	l.localPlan("one")
-	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
-	write(t, filepath.Join(l.root, "plan.md"), "# No current goals\n")
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	var out bytes.Buffer
-	must(t, p.show(&out))
-	if out.Len() != 0 {
-		t.Fatal("displayed a withdrawn idea")
 	}
 }
 func TestLiveRootMiss(t *testing.T) {
@@ -705,8 +654,8 @@ func TestHookRefusalWarnsOnce(t *testing.T) {
 		store     string
 		want, gap string
 	}{
-		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see recue watch", ""},
-		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see recue watch", "could not record"},
+		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see recue log", ""},
+		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see recue log", "could not record"},
 		{replyRefusedUnpaused, filepath.Join(blocked, "store"), "and could not pause observation", ""},
 	} {
 		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", i))
@@ -723,18 +672,5 @@ func TestHookRefusalWarnsOnce(t *testing.T) {
 		if gap := p.disk.Paused(); tc.gap == "" && gap != "" && !strings.Contains(gap, "not a directory") || tc.gap != "" && !strings.Contains(gap, tc.gap) {
 			t.Fatalf("case %d: pause %q", i, gap)
 		}
-	}
-}
-
-func TestPlanStopOutsideOptInStaysLocal(t *testing.T) {
-	t.Parallel()
-	l := startLive(t, conflict)
-	l.localPlan("one")
-	until(t, func() bool { d, err := l.disk.Read(); return err == nil && len(d.Notices) > 0 })
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	var terminal bytes.Buffer
-	must(t, p.show(&terminal))
-	if len(l.calls()) != 0 || !strings.Contains(terminal.String(), "Local matches") || !strings.Contains(terminal.String(), "keep manifest") {
-		t.Fatal(terminal.String())
 	}
 }

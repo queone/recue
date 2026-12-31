@@ -96,7 +96,8 @@ var (
 )
 
 // parseRecord decodes one transcript line. A line that is not a JSON object, or a record of a type recue reads
-// that does not decode, is an error. Other record types give only their type and, when it decodes, their time.
+// that does not decode, is an error. Other record types give only their type and, when they decode, their time
+// and place in the conversation.
 func parseRecord(line []byte) (record, error) {
 	var top struct {
 		Type *string `json:"type"`
@@ -110,11 +111,12 @@ func parseRecord(line []byte) (record, error) {
 	typ := *top.Type
 	codex := slices.Contains(codexTypes, typ)
 	if !codex && !slices.Contains(claudeTypes, typ) {
-		var ts struct {
-			Timestamp time.Time `json:"timestamp"`
+		var link struct {
+			UUID, ParentUUID string
+			Timestamp        time.Time `json:"timestamp"`
 		}
-		json.Unmarshal(line, &ts)
-		return record{Type: typ, Timestamp: ts.Timestamp}, nil
+		json.Unmarshal(line, &link)
+		return record{Type: typ, Timestamp: link.Timestamp, UUID: link.UUID, ParentUUID: link.ParentUUID}, nil
 	}
 	var r record
 	if err := json.Unmarshal(line, &r); err != nil {

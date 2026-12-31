@@ -2,7 +2,7 @@
 
 ## Ideas To Explore
 
-Highest IE number used: 14
+Highest IE number used: 15
 
 ### Deferred
 
@@ -81,7 +81,6 @@ Highest IE number used: 14
   - Test: one ordinary Codex session started in the `recue` checkout. It passes when
     `recue` shows a useful, cited finding from another session inside Codex before
     the user approves the plan, without the user asking for a review or relaying it.
-    A notice shown only in `recue watch` does not pass.
 
 - IE12: Replace the hooks with session discovery, file watching and direct delivery.
   Treat each Claude Code or Codex session as the unit, keyed by its session ID. Write
@@ -101,30 +100,6 @@ Highest IE number used: 14
   - Observation: both clients append to their transcripts as each message happens.
     Watch the files with file-change events instead of polling. Find the user's
     prompt and the agent's turn end in the transcript lines.
-  - Delivery to Claude: the session's inbox socket, the one cross-session messaging
-    uses. Its path is `messagingSocketPath` in the session's per-process file, beside
-    the session ID and `status`. recue writes one JSON line,
-    `{"type":"user","message":{"role":"user","content":NOTE}}`, and closes the
-    connection. Tested: an idle session starts a turn and shows the note; a busy
-    session queues it and runs it as its own turn when the current one ends. Claude
-    labels it as a message from another session, never as the user's input or
-    approval. It needs no plugin, flag or allowlist, and it works with feature-flag
-    fetching off. The line format comes from the client's own help text, not the
-    public docs. A session that skips permission prompts holds the note for the
-    user's approval, and `crossSessionInbound` can hold or refuse it. Channels are
-    ruled out: `DISABLE_TELEMETRY` turns off feature-flag fetching, so the client
-    ignores the channel flag.
-  - Delivery to Codex: `thread/inject_items` on the shared app server appends the note
-    to one session's model-visible history, as a `developer` message, with no new
-    turn. The note itself tells the agent to show it to the user. Tested on a TUI
-    session hosted by the daemon: the terminal shows nothing at the inject; an idle
-    session shows the note on its next turn, and a busy one at the end of the running
-    turn. The daemon's socket speaks WebSocket; `codex app-server proxy` alone did
-    not answer. A TUI started with `-c` overrides or `--no-daemon` runs its own app
-    server, and recue cannot reach it. `turn/start` and
-    `turn/steer` are ruled out, since they would look like user input. Generate the
-    message shapes with `codex app-server generate-json-schema` for the installed
-    version, since the protocol is experimental.
   - Service start: each session's own recue child starts the service if it is not
     running. In Claude, that is a plain user-level `recue` MCP server entry; Claude
     starts it with each session and passes `CLAUDE_CODE_SESSION_ID`. In Codex, it is
@@ -145,14 +120,12 @@ Highest IE number used: 14
     existing hooks.
   - Scope: read and keep every interactive session on the Mac, wherever it started
     or works. No folder limits what recue reads or keeps.
-    The saved `all` choice covers this on upgrade. Per-work-tree opt-in still controls live judging
-    and delivery until direct delivery ships.
-  - Late notes: a missed prompt hook leaves the receipt's prompt time stale, so the
-    next hook can deliver a late note. This is a defect today. Let the follower
-    record each prompt's time on the receipt before the hook goes.
-  - Opt-in: every interactive session, automatically. Claude's inbox socket reaches
-    every session, and Codex's `thread/inject_items` every session the daemon hosts,
-    with no per-session step, no plugin and no launch flag.
+    The saved `all` choice covers this on upgrade.
+  - Late notes: direct delivery leaves one case. A note that was not pushed waits for the
+    prompt hook. If the next prompt's hook is missed, a later hook delivers the note late.
+    Hook removal ends this case.
+  - Lost notes: the prompt hook marks a note delivered before it starts the service. If
+    that start fails, the hook exits without giving the note. Hook removal ends this too.
   - Retire the release-notes tool: `rede event`, `rede notes`, the release fact
     gathering and its call. `recue close` stays, for watcher findings. A release happens
     in a session, so its evidence is already in trail. A later turn in an affected repository's session
@@ -169,7 +142,8 @@ Highest IE number used: 14
 
 - IE14: Close the follower's open gaps.
   - Repeat judging: the live turn path has no already-offered check, so a later turn
-    can spend another judge call on the same evidence, up to the daily cap.
+    can spend another judge call on the same evidence, up to the daily cap, and push a
+    repeat note.
   - Bad lines: one invalid, complete line pins that transcript's saved place before
     it, and the shared catch-up can then fail and pause the store for every session.
     None has been seen.
@@ -192,3 +166,19 @@ Highest IE number used: 14
     - The upgrade test writes the old store with today's code, not a v0.11.0 binary.
     - No live-path test covers unchanged goals or a missed hook since the legacy
       cases were removed.
+
+- IE15: Make a pushed note shorter to read. In a live Claude test, a one-line note
+  appeared with about eight lines around it, and the agent then repeated the note.
+  - Claude Code writes the text around it: "Another Claude session sent a message" and
+    a paragraph on what a peer may ask. It adds this to every message on the inbox
+    socket. Check whether a field in the message, or another inbox message type,
+    shortens or hides it. If neither does, recue cannot change it.
+  - recue writes the note. Cut its marker and instructions to the fewest words, and put
+    the finding and its question first. Recue uses the marker to leave its own notes
+    out of the evidence, so a new marker must still do that, and old notes must still
+    match.
+  - Codex shows the note only through the agent's reply to the next prompt. In a live
+    test the agent showed the note and did not answer that prompt, as the test note
+    asked. A real note tells the agent to wait for the user before acting on a choice.
+    Word it so that the agent still answers a prompt that has nothing to do with the
+    finding.

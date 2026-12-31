@@ -3,9 +3,10 @@
 `recue` cues a session again with what other sessions learned. CUE stands for
 Contextual Understanding Engine.
 
-`recue` watches interactive Claude Code and Codex sessions in any folder. When an agent in an opted-in folder
+`recue` watches interactive Claude Code and Codex sessions in any folder. When an agent
 stops on a question or an approval, `recue` looks for an earlier goal, in another session or a `plan.md`
-idea, that could change that choice. A cited finding reaches the agent at your next prompt.
+idea, that could change that choice. A cited finding goes into the session as
+soon as it is ready.
 
 `recue` only reads the repositories. It writes nothing but its own index, findings and log, in its state
 folder.
@@ -35,7 +36,7 @@ go run github.com/queone/recue/cmd/recue@latest install
 ```
 
 Choose `all` to watch interactive sessions anywhere, including work outside Git. Eligible earlier
-messages, replies and plan writes from any folder can supply evidence for an opted-in live judge
+messages, replies and plan writes from any folder can supply evidence for a live judge
 call or an explicit `backtest --judge`. Choose `individual` for a folder list or `off` to disable
 observation. Enter keeps the current choice. Fresh installations start off.
 
@@ -80,22 +81,23 @@ recue backtest --cases held-out.json --judge --max-calls 10
 
 `arch.md` describes the cases file.
 
-### Live pilot
+### Notes in your sessions
 
-Run `recue opt-in .` in the Git work tree where you want Claude Code and Codex to show
-findings. New sessions there inherit the setting. Work as usual. After an agent finishes
-a turn, the watcher searches other sessions for evidence that could change the next
-action. Only questions and approval stops in opted-in folders can reach the judge. The shared cap is 30 calls per local day. At your next prompt, the agent shows a ready cited finding marked
-`[recue private-origin]` and asks you before acting. A finding that misses that prompt
-counts as late. Run `recue log` to check readiness, delivery and late findings.
+Work as usual. When an agent in Claude Code or Codex ends a turn with a question or an approval stop, the
+watcher searches other sessions for evidence that could change your answer. It covers every session in the
+scope you chose at install. At most 30 such turns a day get a judge call.
 
-Use `recue opt-out .` to return to local matching. In a private terminal, `recue watch`
-shows source excerpts matched locally for folders outside the opt-in. Record feedback with
+A ready finding goes straight into the session, marked `[recue private-origin]`. An idle Claude Code session
+starts a turn to show it. Codex shows it on its next turn. The agent asks you before it acts on it. If you
+have already replied, the finding counts as late and is not sent. When recue cannot reach a session, the
+finding waits for your next prompt there.
+
+Run `recue log` to see each finding and its status. Record feedback with
 `recue close W-ID useful|wrong|late REASON`.
 
 The watcher finds each running session and reads its transcript as it is written. Of the
 five watcher events the installer registers in each client's user hooks, it uses only the
-prompt, to collect a ready note. To remove them,
+prompt, to start the watcher and collect a note that was not pushed. To remove them,
 delete only the command entries that invoke `recue hook claude` or `recue hook codex` from
 the files named by the installer. Keep other hooks in the same event. The private live store
 retains current plan ideas and 30 days of messages and versions within 256 MiB.
@@ -110,7 +112,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 ### Usage
 
 ```text
-recue v0.15.6
+recue v0.16.0
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 
@@ -128,17 +130,12 @@ Commands
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  watch
-    Stream local matches for allowed folders outside the in-session pilot.
-
-  opt-in PATH | opt-out PATH
-    Enable or clear in-session findings for this Git work tree.
-
   hook claude|codex
-    Take a client hook. Only a prompt is used; it can collect a ready note.
+    Take a client hook. Only a prompt is used; it can collect a note that was not pushed.
 
   watch-service
-    Follow each running session's transcript. A prompt hook starts this service.
+    Follow each running session's transcript, and push each ready note into its
+    session. A prompt hook starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan in scope.

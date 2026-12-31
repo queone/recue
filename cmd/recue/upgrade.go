@@ -152,7 +152,7 @@ func stopLegacy(socket string) error {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return errors.New("legacy recue watch-service still holds its lock; stop it and retry recue watch")
+	return errors.New("legacy recue watch-service still holds its lock; stop it and retry recue log")
 }
 
 func (p pilot) upgradeHooks(root string) error {
@@ -161,37 +161,6 @@ func (p pilot) upgradeHooks(root string) error {
 			return filepath.Join(root, value)
 		}
 		return value
-	}
-	opts, err := filepath.Glob(filepath.Join(p.disk.Dir, "opt-in", "*"))
-	if err != nil {
-		return err
-	}
-	var missing []string
-	for _, path := range opts {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		var name string
-		if err = json.Unmarshal(data, &name); err != nil {
-			return err
-		}
-		if !filepath.IsLocal(name) {
-			continue
-		}
-		to := abs(name)
-		if _, err = os.Stat(filepath.Join(to, ".git")); errors.Is(err, os.ErrNotExist) {
-			missing = append(missing, to)
-			fmt.Fprintln(os.Stderr, "Opted-in work tree is missing:", to)
-		}
-		if err = privateJSON(p.optPath(to), to); err != nil {
-			return err
-		}
-	}
-	if len(missing) > 0 {
-		if err := privateJSON(filepath.Join(p.state, "watch", "missing-opt-ins.json"), missing); err != nil {
-			return err
-		}
 	}
 	files, err := filepath.Glob(filepath.Join(p.inboxDir(), "*.json"))
 	if err != nil {

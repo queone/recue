@@ -24,7 +24,6 @@ func TestRetrySessionStoreUpgrade(t *testing.T) {
 	must(t, privateJSON(filepath.Join(state, watch.ScopeFile), map[string]string{"allRoot": root}))
 	old := pilot{state: state, root: root, disk: watch.LiveStore{Dir: filepath.Join(state, "watch", notes.RootKey(root))}}
 	must(t, os.MkdirAll(filepath.Join(root, "web", ".git"), 0700))
-	must(t, privateJSON(old.optPath("web"), "web"))
 	now := time.Now()
 	must(t, old.disk.Update(func(d *watch.LiveData) error {
 		d.Paired = true
@@ -36,7 +35,7 @@ func TestRetrySessionStoreUpgrade(t *testing.T) {
 	receipt := turnReceipt{Client: "claude", Session: "id", Repo: "web", Sources: []string{"web"}, Status: "delivered", Stop: now}
 	must(t, old.receipt("claude", "id", func(r *turnReceipt) error { *r = receipt; return nil }))
 	must(t, old.enqueue(watch.Signal{Client: "claude", At: now, Notice: "W", Outcome: "delivered"}))
-	// Interrupt after staging the absolute opt-in but before switching the manifest.
+	// Interrupt before switching the manifest.
 	bad := filepath.Join(old.inboxDir(), "unreadable.json")
 	must(t, os.WriteFile(bad, []byte("{"), 0600))
 	ws := setup{root: "/", state: state}
@@ -54,7 +53,7 @@ func TestRetrySessionStoreUpgrade(t *testing.T) {
 		d, err := p.disk.Read()
 		must(t, err)
 		repo := filepath.Join(root, "web")
-		if d.Schema != 2 || len(d.Compass) != 1 || d.Compass[0].Repo != repo || !d.Claims["call"].Equal(now) || d.Notices["W"].Reason != "useful" || !p.opted(repo) {
+		if d.Schema != 2 || len(d.Compass) != 1 || d.Compass[0].Repo != repo || !d.Claims["call"].Equal(now) || d.Notices["W"].Reason != "useful" {
 			t.Fatal("upgrade lost retained state")
 		}
 		must(t, p.receipt("claude", "id", func(r *turnReceipt) error {

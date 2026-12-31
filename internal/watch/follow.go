@@ -20,9 +20,9 @@ import (
 )
 
 // Running is one interactive session that its client reports as running. Source is the file that says so: a
-// Claude session file or a Codex writer lock.
+// Claude session file or a Codex writer lock. Inbox is the socket on which a Claude session takes messages.
 type Running struct {
-	Client, ID, Source string
+	Client, ID, Source, Inbox string
 }
 
 // RunningSessions lists the sessions each client reports as running: a Claude session file that names a live
@@ -40,6 +40,7 @@ func RunningSessions(claudeHome, codexHome string) []Running {
 			SessionID  string `json:"sessionId"`
 			ProcStart  string `json:"procStart"`
 			Entrypoint string `json:"entrypoint"`
+			Inbox      string `json:"messagingSocketPath"`
 		}
 		if json.Unmarshal(b, &s) != nil || s.PID < 2 || s.SessionID == "" || s.ProcStart == "" || s.Entrypoint != "" && s.Entrypoint != "cli" {
 			continue
@@ -47,7 +48,7 @@ func RunningSessions(claudeHome, codexHome string) []Running {
 		if start := processStart(s.PID); start == "" || start != strings.Join(strings.Fields(s.ProcStart), " ") {
 			continue
 		}
-		out = append(out, Running{"claude", s.SessionID, f})
+		out = append(out, Running{"claude", s.SessionID, f, s.Inbox})
 	}
 	locks, _ := filepath.Glob(filepath.Join(codexHome, "thread-writer-locks", "*.lock"))
 	for _, l := range locks {
@@ -63,7 +64,7 @@ func RunningSessions(claudeHome, codexHome string) []Running {
 		if client, _, _, err := Identity(rollouts[0]); err != nil || client != "codex" {
 			continue
 		}
-		out = append(out, Running{"codex", id, l})
+		out = append(out, Running{Client: "codex", ID: id, Source: l})
 	}
 	slices.SortFunc(out, func(a, b Running) int { return strings.Compare(a.Client+a.ID, b.Client+b.ID) })
 	return out

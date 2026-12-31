@@ -9,12 +9,12 @@ or starts a session in a repository.
 
 ## System Summary
 
-Today recue is a hook-based session watcher, described under Behavior. `## Product Direction` replaces
-it with one session watcher that needs no hooks.
+Today recue follows each session's transcript and pushes its notes, but a prompt hook still starts it, as
+Behavior describes. `## Product Direction` replaces it with one session watcher that needs no hooks.
 
 A changed AC or plan idea, or an agent's question or approval stop, finds earlier goals by local
 embeddings. One read-only Claude call, the judge, decides whether a match bears on the choice. A finding
-reaches the session at its next prompt. `recue close W-ID` records whether a finding was useful, wrong or
+goes into the session as soon as it is ready. `recue close W-ID` records whether a finding was useful, wrong or
 late. `recue log` sums the judge's calls, refusals and spend, and the watcher's counts.
 
 ## Current Platform
@@ -27,6 +27,7 @@ late. `recue log` sums the judge's calls, refusals and spend, and the watcher's 
 
 - `cmd/recue`: the CLI, the hooks and watcher service, the backtest, and the judge with its limits.
 - `internal/watch`: compass, trail, matching, the judge's prompts and checks, scope, and the live store.
+- `internal/push`: the senders that put a note into a running Claude or Codex session.
 - `internal/embed`: the local embeddings.
 - `internal/agent`: the read-only Claude call, the session variables it drops, the agent homes, and each
   Codex home's setup, kept for a later Codex call.
@@ -35,11 +36,11 @@ late. `recue log` sums the judge's calls, refusals and spend, and the watcher's 
 
 ## Data And Control Flow
 
-A hook records each client event in a private queue. The watcher service indexes it and, at a stop,
-matches it against earlier evidence. The judge takes the judge lock, clears stale call folders, refuses a
+The watcher service follows each transcript, indexes it and, at a stop, matches it against earlier evidence. The judge takes the judge lock, clears stale call folders, refuses a
 call past the daily cap, logs the call's start, and runs `claude` with the turn and its matches on
 standard input. It logs the call's end and cost, checks the finding, and logs a drop. A ready finding
-waits in the live store for the session's next prompt.
+is saved in the live store and pushed into its session. A note that cannot be pushed waits for the session's
+next prompt.
 
 ## Architecture Notes
 
@@ -138,7 +139,6 @@ another session's work bears on a choice that session faces. It stays read-only 
 
 ### Open Questions
 
-- Does `recue watch` stay, now that every session gets its own notes?
 - How soon is soon enough for each kind of finding?
 - If two sessions react to each other's notes, does reviewing each original observation
   once stop the cycle?
@@ -307,9 +307,9 @@ sessions' trail. At a plan stop, the plan also searches compass and effective pl
 ideas. Earlier evidence must come from outside the recipient session. At most two of five distinct matches can share a qualified
 ID or path. Select the newest exact hit and the best remaining exact hit by similarity.
 Fill remaining slots by window similarity. A path needs a file extension or must exist
-under the root. All verified turns get local retrieval. Only an opted-in folder can send a turn to the judge, when its final reply asks a
-question or ends at an approval stop. For other folders, `recue watch` shows the
-locally matched excerpts with their sources, including on ordinary statements. The shared daily cap
+under the root. A turn is searched
+and judged when its final reply asks a question or ends at an approval stop, in every session the scope covers.
+The shared daily cap
 is 30 calls. One decision gets at most one call under the common
 call ledger and budget. A note needs exact quotes from the decision and its source.
 
@@ -348,13 +348,33 @@ that ends with none counts for no repository.
 Only the prompt hook is used. It decides by its own current folder, reads a small receipt
 for its client and session, and starts a stopped service. It records no prompt, since the
 service reads it from the transcript, and it does not open the embedding index. Every other
-hook payload changes nothing. `recue opt-in PATH` selects a Git work tree for both clients and
-`recue opt-out PATH` clears it. On the next prompt a ready citation enters
-`hookSpecificOutput.additionalContext` with the marker `[recue private-origin]`. The
-agent shows the finding and waits for the user before acting. The prompt's arrival
-sets the deadline. A late note cannot enter a later prompt. Other repositories use
-`recue watch`. The install grant applies at search, send and delivery. `recue log` shows
-the turn status without requiring the user to read the note.
+hook payload changes nothing.
+
+The service pushes a ready note itself. Just before the send it reads the transcript after the turn's own end
+record. If the user has typed since, the note is late and is not sent. If that record is missing, the
+session's folder left the scope, the session is not running exactly once, or its socket is unsafe, the note
+stays ready for the prompt hook. A socket is safe when the user owns it and its folder, and no one else can
+write there. Processes of the same user are trusted.
+
+- Claude Code: one JSON line to the session's inbox socket, within 1 s. The client sends no reply, so
+  delivered means that its socket took the line. A session that holds or refuses messages from other
+  sessions looks the same.
+- Codex: `initialize`, `initialized` and `thread/inject_items` over the app server's WebSocket, within 5 s.
+  A session on its own app server is out of reach and keeps the prompt hook.
+
+Each note is sent at most once. The finding is saved first, then its receipt becomes ready. The receipt and
+then the finding become `sending` before the send. The result makes both `delivered`, `ready` again when the
+client surely did not take the note, or `unconfirmed` when that is unknown. An unconfirmed note is never sent
+again. The finding decides after a crash: one left at `sending` becomes `unconfirmed`, and one still ready is
+pushed when the service starts. A newer turn's receipt is never changed by an older send. A pushed finding
+records when it was sent; only the prompt hook records a display.
+
+A note that waits for the hook enters `hookSpecificOutput.additionalContext` at the next prompt. Every note
+carries the marker `[recue private-origin]`, and the agent shows the finding and waits for the user before
+acting. The prompt's arrival sets the deadline: a late note cannot enter a later prompt. A note follows its
+session into any folder the scope covers. The turn that a pushed note starts holds no user words, so it is
+not judged and cannot cause another note. The install grant applies at search, send and delivery. `recue log`
+shows the turn status without requiring the user to read the note.
 
 Each verified Claude write or Codex turn can open one decision. The service
 remembers that identity across restart. A late Claude write event adds evidence
@@ -369,10 +389,8 @@ The service finds Claude sessions started in subfolders of allowed repositories.
 It checks required record fields before advancing a transcript checkpoint. When a
 transcript changes, the service discards versions that relied on the replaced evidence.
 The final reply anchors the stop, so input that arrives before the stop is processed can
-still close it. Claude must mark its reply as ending the turn. A terminal write
-that sends zero bytes releases its repeat key. Reconnect can display the question
-while its evidence is still allowed and the decision is open. A partial write counts
-as offered. A stop for an earlier turn leaves the current write pending.
+still close it. Claude must mark its reply as ending the turn. A stop for an earlier
+turn leaves the current write pending.
 At a Claude plan stop the watcher reads the current transcript in order, starting
 with no edit base. It keeps each write event's tool ID, path and input hash until
 the stop. Each event needs a matching input and result. The last successful plan

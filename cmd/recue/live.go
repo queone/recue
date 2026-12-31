@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/queone/recue/internal/embed"
-	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/watch"
 )
 
@@ -50,16 +49,6 @@ func (p pilot) scope() (watch.Scope, error) {
 		}
 	}
 	return scope, err
-}
-
-// running reports whether a session's client reports it as running.
-func (p pilot) running(id string) bool {
-	for _, run := range watch.RunningSessions(p.claudeHome, p.codexHome) {
-		if run.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // promptOutcome is the event a prompt hook queues to record what became of a ready note.
@@ -125,7 +114,7 @@ func (p pilot) send(sig watch.Signal, repo string, until time.Time, launch func(
 			return nil
 		}
 		if errors.Is(e, errRefused) || errors.Is(e, errRefusedUnpaused) {
-			err := fmt.Errorf("the watcher could not record %s; see recue watch", sig.Hook.Event)
+			err := fmt.Errorf("the watcher could not record %s; see recue log", sig.Hook.Event)
 			// The service says whether its own pause persisted. Only when it did not does
 			// the hook pause, so the service's reason is never replaced.
 			if errors.Is(e, errRefusedUnpaused) {
@@ -311,15 +300,26 @@ func (p pilot) serve() error {
 	}
 	// A previous process's open stops cannot be used to publish a result. Its session records, the hook-made
 	// ones of v0.11.0 included, end here; the follower makes each again from its transcript.
+	// A send that was still running then has no known result.
+	found := map[string]string{}
 	if e = traced("startup").Update(func(d *watch.LiveData) error {
 		if err := d.StartPilot(); err != nil {
 			return err
+		}
+		for id, n := range d.Notices {
+			if n.TurnStatus == "sending" {
+				settleNotice(d, n, noteUnconfirmed)
+			}
+			found[id] = d.Notices[id].TurnStatus
 		}
 		for id := range d.Clients {
 			d.End(id, time.Now())
 		}
 		return nil
 	}); e != nil {
+		return e
+	}
+	if e = p.recoverNotes(found); e != nil {
 		return e
 	}
 	if e = p.requeuePending(); e != nil {
@@ -346,9 +346,21 @@ func (p pilot) serve() error {
 	scopeKey := ""
 	lastGeneration := ""
 	var observedClients map[string]watch.Client
+	pushed := false
 	for {
 		if err := r.drain(); err != nil {
 			return err
+		}
+		if !pushed {
+			// The drain has recorded what the prompt hooks did, so what is still ready can be pushed.
+			pushed = true
+			r.jobs.Add(1)
+			go func() {
+				defer r.jobs.Add(-1)
+				if err := r.pushReady(); err != nil {
+					log.add("push at start: %v", err)
+				}
+			}()
 		}
 		if follow.due() {
 			if err := r.scan(follow, log); err != nil {
@@ -538,10 +550,6 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 	if v != nil && !snap.Open(*v) {
 		return nil
 	}
-	var stopKey string
-	if v != nil {
-		stopKey = watch.StopID(v.Session, snap.Clients[v.Session].Opened)
-	}
 	emb, e := embed.FromEnv()
 	if e != nil {
 		return e
@@ -596,176 +604,7 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 	if e == nil && sig.Writer != "" && sig.Hook.Event == "Stop" {
 		return r.judgeTurn(sig, v, idx, scope, emb)
 	}
-	if e != nil || v == nil {
-		return e
-	}
-	if idx.Incomplete != "" {
-		return r.stopOutcome(stopKey, "incomplete coverage")
-	}
-	windows, e := watch.VersionVectors(idx, *v, scope, emb)
-	if e != nil {
-		return e
-	}
-	if e = r.disk.Update(func(d *watch.LiveData) error {
-		current, err := r.scope()
-		if err != nil {
-			return err
-		}
-		if !current.Allows(v.Repo) || !d.Open(*v) {
-			return errClosed
-		}
-		for i := len(d.Trail) - 1; i >= 0; i-- {
-			record := &d.Trail[i]
-			if record.AC == v.AC && record.Session == v.Session && record.ToolID == v.ToolID && record.Time.Equal(v.Time) && record.Text == v.Text {
-				record.Model = idx.Info
-				record.Vectors = windows
-				break
-			}
-		}
-		return nil
-	}); errors.Is(e, errClosed) {
-		return nil
-	} else if e != nil {
-		return e
-	}
-	// Older state may contain a goal whose turn folder was never verified.
-	// Preserve that history but keep it out of retrieval until its source is reread.
-	eligible := make([]watch.Entry, 0, len(idx.Compass))
-	for _, goal := range idx.Compass {
-		_, scoped := idx.SourceTurns[goal.Repo+"\x00"+goal.Session]
-		if goal.Kind != watch.KindMessage || scoped {
-			eligible = append(eligible, goal)
-		}
-	}
-	for _, e := range idx.TrailEntries {
-		if e.Kind == watch.KindIdea || e.Kind == watch.KindWithdrawal {
-			eligible = append(eligible, e)
-		}
-	}
-	sent := watch.Match(eligible, scope, *v, windows, watch.MatchMin())
-	snap, e = r.disk.Read()
-	if e != nil {
-		return e
-	}
-	sent = slices.DeleteFunc(sent, func(sc watch.Scored) bool {
-		return snap.AlreadyOffered(v.AC, *sc.Entry)
-	})
-	if len(sent) == 0 {
-		return r.stopOutcome(stopKey, "no candidate")
-	}
-	var refs []watch.GoalRef
-	var evidence []string
-	for _, s := range sent {
-		refs = append(refs, watch.Ref(*s.Entry))
-		evidence = append(evidence, s.Entry.ID)
-	}
-	key := notes.RootKey(strings.Join(append([]string{v.AC, v.Text}, evidence...), "\x00"))
-	recipient := scope.RepoOf(r.root, sig.Hook.Cwd)
-	local := func() error {
-		status, err := r.storeLocalMatches("W-"+watch.StopID(v.Session, sig.At), recipient, *v, sig.At, sent, nil, []string{recipient, v.Writer, v.Repo})
-		if err != nil {
-			return err
-		}
-		return r.stopOutcome(stopKey, status)
-	}
-	if !r.opted(recipient) {
-		return local()
-	}
-	claim := func() error {
-		return r.disk.Update(func(d *watch.LiveData) error {
-			allowed, e := r.scope()
-			if e != nil {
-				return e
-			}
-			if !r.opted(recipient) {
-				return errFolderOut
-			}
-			if d.Incomplete != "" || r.disk.Paused() != "" || !d.GoalsCurrent(refs, r.root, allowed) || !allowed.Allows(v.Repo) || !d.Open(*v) || !watch.StillCurrent(r.root, *v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) {
-				return errClosed
-			}
-			for _, sc := range sent {
-				if !allowed.Allows(sc.Entry.Repo) {
-					return errClosed
-				}
-			}
-			stop, exists := d.Stops[stopKey]
-			if !exists || stop.Reserved || !stop.Closed.IsZero() {
-				return errClosed
-			}
-			if _, ok := d.Claims[key]; ok {
-				return errClosed
-			}
-			stop.Reserved = true
-			d.Stops[stopKey] = stop
-			d.Claims[key] = time.Now()
-			return nil
-		})
-	}
-	f, why, ok, e := judgeWith(r.store, r.root, *v, sent, "watch", claim)
-	if errors.Is(e, errFolderOut) || !r.opted(recipient) {
-		return local()
-	}
-	if e != nil {
-		if errors.Is(e, errClosed) {
-			return nil
-		}
-		return r.stopOutcome(stopKey, "skipped: "+e.Error())
-	}
-	return r.disk.Update(func(d *watch.LiveData) error {
-		allowed, e := r.scope()
-		if e != nil {
-			return e
-		}
-		for _, s := range sent {
-			if !allowed.Allows(s.Entry.Repo) {
-				d.Expire(allowed, time.Now())
-				return nil
-			}
-		}
-		if !d.GoalsCurrent(refs, r.root, allowed) {
-			if st, ok := d.Stops[stopKey]; ok {
-				st.Judged = time.Now()
-				st.Outcome = "goal changed"
-				d.Stops[stopKey] = st
-			}
-			d.Counts["goal changed"]++
-			return nil
-		}
-		if d.Incomplete != "" || r.disk.Paused() != "" || !d.Open(*v) || !watch.NoLaterInput(r.root, d.Clients[v.Session]) || !watch.StillCurrent(r.root, *v) || !allowed.Allows(v.Repo) {
-			if st, ok := d.Stops[stopKey]; ok {
-				st.Judged = time.Now()
-				st.Outcome = "judged after close"
-				d.Stops[stopKey] = st
-			}
-			d.Counts["judged after close"]++
-			return nil
-		}
-		if st, has := d.Stops[stopKey]; has {
-			st.Judged = time.Now()
-			st.Outcome = why
-			d.Stops[stopKey] = st
-		}
-		if !ok || f == nil {
-			d.Counts[why]++
-			return nil
-		}
-		id := "W-" + key
-		d.Notices[id] = watch.Notice{Dependencies: refs, ID: id, AC: v.AC, Repo: v.Repo, Session: v.Session, GoalRepo: f.Goal.Repo, Origin: f.Goal.Goal(), Wording: f.Goal.Hash, Decision: f.Decision, Effect: f.Gap, Question: f.Question, PlanQuote: f.ACQuote, GoalQuote: f.GoalQuote, Source: f.Goal.Source(), Write: v.Time, Opened: d.Clients[v.Session].Opened}
-		return nil
-	})
-}
-
-var errClosed = errors.New("stop closed or already reserved")
-
-func (r *runner) stopOutcome(stop, outcome string) error {
-	return r.disk.Update(func(d *watch.LiveData) error {
-		d.Counts[outcome]++
-		if st, ok := d.Stops[stop]; ok {
-			st.Outcome = outcome
-			d.Stops[stop] = st
-		}
-		return nil
-	})
+	return e
 }
 
 // An offline scope edit takes effect on the next reader, even if no client is alive
@@ -789,136 +628,7 @@ func (p pilot) reconcile() error {
 	return err
 }
 
-func (p pilot) display(w io.Writer) error {
-	var previous string
-	var priorScope string
-	for {
-		s, scopeErr := p.scope()
-		if scopeErr != nil {
-			previous = ""
-			priorScope = ""
-			time.Sleep(200 * time.Millisecond)
-			continue
-		}
-		scopeKey := s.AllRoot + "\x00" + strings.Join(s.Sources, "\x00")
-		if scopeKey != priorScope {
-			if e := p.reconcile(); e != nil {
-				if _, scopeErr := p.scope(); scopeErr != nil {
-					continue
-				}
-				return e
-			}
-			priorScope = scopeKey
-		}
-
-		b, e := os.ReadFile(filepath.Join(p.disk.Dir, "current"))
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-		if e == nil && string(b) != previous {
-			if err := p.show(w); err != nil {
-				if _, scopeErr := p.scope(); scopeErr != nil {
-					continue
-				}
-				return err
-			}
-			previous = string(b)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 var errUnchanged = errors.New("unchanged")
-
-func (p pilot) show(w io.Writer) error {
-	if _, e := os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
-		return nil
-	}
-	for {
-		var id string
-		var offer watch.Notice
-		var reserved time.Time
-		err := p.disk.Update(func(d *watch.LiveData) error {
-			scope, e := p.scope()
-			if e != nil {
-				return e
-			}
-			for key, n := range d.Notices {
-				if !n.Offered.IsZero() || !eligible(p, *d, scope, n) {
-					continue
-				}
-				reserved = time.Now()
-				if !d.ReserveNotice(n, reserved) {
-					continue
-				}
-				id = key
-				offer = n
-				return nil
-			}
-			return errUnchanged
-		})
-		if errors.Is(err, errUnchanged) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		release := func(cause error) error {
-			return errors.Join(cause, p.disk.Update(func(d *watch.LiveData) error {
-				d.ReleaseUnwritten(offer, reserved)
-				return nil
-			}))
-		}
-		d, e := p.disk.Read()
-		if e != nil {
-			return release(e)
-		}
-		n, ok := d.Notices[id]
-		scope, e := p.scope()
-		if e != nil {
-			return release(e)
-		}
-		if !ok || !eligible(p, d, scope, n) {
-			return release(nil)
-		}
-		message := fmt.Sprintf("%s  %s\nDecision: %s\n%s\n%s\nPlan (%s): %q\nEarlier goal (%s): %q\n", id, n.AC, n.Decision, n.Question, n.Effect, n.Write.Local().Format(time.DateTime), n.PlanQuote, n.Source, n.GoalQuote)
-		if len(n.LocalMatches) > 0 {
-			var b strings.Builder
-			fmt.Fprintf(&b, "%s  Local matches for %s session %s (%s)\n", n.ID, n.Repo, n.Session, n.Write.Local().Format(time.DateTime))
-			for _, m := range n.LocalMatches {
-				fmt.Fprintf(&b, "  %s: %q\n", m.Source, m.Text)
-			}
-			message = b.String()
-		}
-		written, e := io.WriteString(w, message)
-		if e == nil && written != len(message) {
-			e = io.ErrShortWrite
-		}
-		if e != nil && written == 0 {
-			return release(e)
-		}
-		if e != nil {
-			return e
-		}
-		if e = p.disk.Update(func(d *watch.LiveData) error {
-			if n, ok := d.Notices[id]; ok {
-				n.Displayed = time.Now()
-				d.Notices[id] = n
-			}
-			d.Counts["displayed"]++
-			return nil
-		}); e != nil {
-			return e
-		}
-	}
-}
-func eligible(p pilot, d watch.LiveData, scope watch.Scope, n watch.Notice) bool {
-	if n.TurnStatus != "" {
-		return n.TurnStatus == "local matches" && !p.opted(n.Repo) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope)
-	}
-	c, ok := d.Clients[n.Session]
-	return ok && p.opted(c.Repo) && d.Incomplete == "" && p.disk.Paused() == "" && d.GoalsCurrent(n.Dependencies, p.root, scope) && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) && n.Closed.IsZero() && c.Opened.Equal(n.Opened) && p.running(n.Session) && d.NoticeCurrent(p.root, n) && watch.NoLaterInput(p.root, c)
-}
 
 func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
 	counts := make(map[string]int)
@@ -961,24 +671,11 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			return e
 		}
 		return p.hook(pos[0], os.Stdin, stdout)
-	case "opt-in", "opt-out":
-		if e = want(cmd, pos, 1, "PATH"); e != nil {
-			return e
-		}
-		return p.setOpt(pos[0], cmd == "opt-in")
 	case "watch-service":
 		if e = want(cmd, pos, 0, ""); e != nil {
 			return e
 		}
 		return p.serve()
-	case "watch":
-		if e = want(cmd, pos, 0, ""); e != nil {
-			return e
-		}
-		if _, e = p.scope(); e != nil {
-			return e
-		}
-		return p.display(stdout)
 	case "missed":
 		if len(pos) < 3 {
 			return usageError{"usage: recue missed PLAN SOURCE EVIDENCE"}

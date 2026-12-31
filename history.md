@@ -4,6 +4,25 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.16.0
+
+Decisions:
+
+- Push each note into its session at most once, and never resend after an unknown result, since neither
+  client drops repeats.
+- Give notes to every interactive session in scope, with no folder opt-in, because the unit is the session.
+- Remove `recue watch` and its local matches, which served only folders without opt-in.
+- Call a note late when a prompt comes before its receipt is ready. Reading the store in the hook
+  caused races.
+
+Risks:
+
+- The senders do not check folders above the socket's own. Other users cannot normally change them.
+- A Claude session that holds or refuses messages counts as delivered, because the client sends no reply.
+- Two turns ending in the same millisecond with the same words can lose a note, never repeat one.
+- A Codex reply with two IDs could allow a repeat, but Codex writes none.
+- The last review round's fixes had no reviewer pass. Tests cover them.
+
 ## v0.15.4
 
 Decisions:
@@ -36,7 +55,8 @@ Risks:
 
 Decisions:
 
-- Honor the saved `all` choice on upgrade so interactive sessions anywhere contribute evidence without another selection. Keep live judging and delivery opt-in per work tree.
+- Honor the saved `all` choice on upgrade so interactive sessions anywhere contribute evidence without another selection.
+- Keep live judging and delivery opt-in per work tree. (replaced in v0.16.0)
 - Use each message's folder and each write's target to identify its work tree. Outside Git, keep the message with its session and folder.
 - Stop the old watcher before upgrading its store so concurrent hooks share one watcher and keep prior feedback, receipts and call claims.
 - Use distinct work-tree labels in judge citations so equal folder names remain distinguishable without sending their absolute paths.

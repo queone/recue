@@ -12,7 +12,7 @@ import (
 	"github.com/queone/recue/internal/embed"
 )
 
-const programVersion = "0.15.6"
+const programVersion = "0.16.0"
 
 const (
 	programName = "recue"
@@ -32,7 +32,7 @@ func (e usageError) Error() string { return e.msg }
 // commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"install": {}, "doc": {}, "hook": {}, "watch-service": {}, "opt-in": {}, "opt-out": {}, "watch": {}, "missed": {},
+	"install": {}, "doc": {}, "hook": {}, "watch-service": {}, "missed": {},
 	// The embedding child, which help leaves out.
 	embed.WorkerCommand: {},
 	"close":             {},
@@ -146,7 +146,7 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 			return err
 		}
 		return embed.Serve(os.Stdin, stdout)
-	case "hook", "opt-in", "opt-out", "watch-service", "watch", "missed":
+	case "hook", "watch-service", "missed":
 		return liveCommand(cmd, pos, stdout)
 	case "close":
 		if len(pos) < 3 {

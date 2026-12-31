@@ -25,7 +25,6 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 	scope := watch.Scope{Sources: []string{"a", "b"}}
 	must(t, privateJSON(filepath.Join(p.state, watch.ScopeFile), scope))
 	must(t, os.MkdirAll(filepath.Join(p.root, "a", ".git"), 0700))
-	must(t, p.setOpt(filepath.Join(p.root, "a"), true))
 	for _, size := range []string{"small", "near limit"} {
 		err := p.disk.Update(func(d *watch.LiveData) error {
 			d.Paired = true
@@ -63,7 +62,7 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 				_, err := p.receiveStop(stop, "a")
 				must(t, err)
 				note := watch.PrivateOrigin + " source session cited"
-				must(t, p.finishTurn(stop, "a", "", note, []string{"b"}))
+				readyNote(t, p, stop, note, "b")
 				prompt := stop
 				prompt.At = time.Now()
 				prompt.Hook.Event = "UserPromptSubmit"
@@ -92,7 +91,7 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 				if record(prompt) != "" {
 					t.Fatal("unfinished note delivered")
 				}
-				must(t, p.finishTurn(stop, "a", "", note, []string{"b"}))
+				readyNote(t, p, stop, note, "b")
 				prompt.Hook.Turn = "fourth"
 				prompt.At = time.Now()
 				if record(prompt) != "" {
@@ -108,23 +107,29 @@ func TestHookDeadlineIndependentOfIndex(t *testing.T) {
 	}
 }
 
+// readyNote gives stop's receipt a ready note that has no saved finding.
+func readyNote(t *testing.T, p pilot, stop watch.Signal, note string, sources ...string) {
+	t.Helper()
+	status, err := p.stageNote(stop, "W-"+stop.Hook.ID+turnKey(stop), note, sources)
+	must(t, err)
+	_, err = p.settleReceipt(stop.Client, stop.Hook.ID, "W-"+stop.Hook.ID+turnKey(stop), status)
+	must(t, err)
+}
+
 // Drive the same persistent event queue as a verified client and inspect the
 // recording judge. The staged fixtures do not count as an ordinary-use result.
 func TestOrdinaryTurnDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		client, source, dest string
-		opt                  bool
 		outcome              string
 	}{
-		{"codex", ".", "alpha", true, "ready"},
-		{"claude", "alpha", ".", true, "ready"},
-		{"claude", "alpha", ".", false, "local question"},
-		{"codex", ".", "alpha", false, "local statement"},
-		{"codex", ".", "alpha", true, "revoked"},
-		{"codex", ".", "alpha", true, "local match only"},
-		{"codex", ".", "alpha", true, "no verified turn"},
-		{"codex", ".", "alpha", true, "daily cap"},
+		{"codex", ".", "alpha", "ready"},
+		{"claude", "alpha", ".", "ready"},
+		{"codex", ".", "alpha", "revoked"},
+		{"codex", ".", "alpha", "no question"},
+		{"codex", ".", "alpha", "no verified turn"},
+		{"codex", ".", "alpha", "daily cap"},
 	} {
 		name := tc.client + "-" + strings.ReplaceAll(tc.outcome, " ", "-")
 		t.Run(name, func(t *testing.T) {
@@ -143,14 +148,11 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 			l.start(args...)
 			p := pilot{root: "/", state: l.state, disk: l.disk}
 			cwd := filepath.Join(l.root, tc.dest)
-			if tc.opt {
-				l.okW(nil, "opt-in", cwd)
-			}
 			at := time.Now().Add(-time.Minute)
 			stamp := func(i int) string { return at.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano) }
 			l.claudeSession("source", tc.source, "cli", user(stamp(0), "remember this"), reply(stamp(1), "For alpha AC7 keep manifest"))
 			final := "For alpha AC7 omit manifest?"
-			if tc.outcome == "local match only" || tc.outcome == "local statement" {
+			if tc.outcome == "no question" {
 				final = "For alpha AC7 the manifest is complete."
 			}
 			var file string
@@ -184,7 +186,7 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 			line, err := json.Marshal(end)
 			must(t, err)
 			appendTo(t, file, string(line)+"\n")
-			if tc.outcome == "local match only" || tc.outcome == "no verified turn" || tc.outcome == "daily cap" {
+			if tc.outcome == "no question" || tc.outcome == "no verified turn" || tc.outcome == "daily cap" {
 				until(t, func() bool {
 					var log bytes.Buffer
 					err := p.listTurns(&log)
@@ -211,23 +213,18 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 				return
 			}
 			until(t, func() bool { d, e := l.disk.Read(); return e == nil && len(d.Notices) == 1 })
-			if tc.opt && (len(l.calls()) != 1 || !strings.Contains(l.lastInput(), "keep manifest") || !strings.Contains(l.lastInput(), "outline the change")) {
+			if len(l.calls()) != 1 || !strings.Contains(l.lastInput(), "keep manifest") || !strings.Contains(l.lastInput(), "outline the change") {
 				t.Fatal(l.lastInput())
 			}
-			var terminal bytes.Buffer
-			must(t, p.show(&terminal))
+			until(t, func() bool { return strings.Contains(l.turns(), " ready") })
 			prompt := stop
 			prompt.Hook.Event = "UserPromptSubmit"
 			prompt.Hook.Turn = "two"
 			prompt.At = time.Now()
 			out, err := p.recordHook(prompt, grant)
 			must(t, err)
-			if tc.opt {
-				if terminal.Len() != 0 || !strings.Contains(out, watch.PrivateOrigin) || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
-					t.Fatalf("injection %q, terminal %q", out, terminal.String())
-				}
-			} else if len(l.calls()) != 0 || out != "" || !strings.Contains(terminal.String(), "Local matches") || !strings.Contains(terminal.String(), "source") || !strings.Contains(terminal.String(), "keep manifest") {
-				t.Fatal("terminal route", out, terminal.String())
+			if !strings.Contains(out, watch.PrivateOrigin) || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
+				t.Fatalf("the hook gave %q", out)
 			}
 		})
 	}

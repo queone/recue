@@ -607,28 +607,6 @@ func TestClaudeWriteBeforeReplacementRefresh(t *testing.T) {
 	}
 }
 
-func TestUnwrittenAfterRevocation(t *testing.T) {
-	t.Parallel()
-	d := freshLive()
-	now := time.Now()
-	n := Notice{ID: "n", Repo: "work", GoalRepo: "goals", AC: "work/ac", Origin: "IE1", Wording: "old", Opened: now, Dependencies: []GoalRef{{Repo: "third"}}}
-	if !d.ReserveNotice(n, now) {
-		t.Fatal("reservation failed")
-	}
-	d.Expire(Scope{Sources: []string{"work", "goals"}}, now)
-	if len(d.Notices) != 0 {
-		t.Fatal("revoked notice kept")
-	}
-	d.ReleaseUnwritten(n, now)
-	if !d.ReserveNotice(n, now.Add(time.Second)) {
-		t.Fatal("zero-byte write consumed repeat key")
-	}
-	d.ReleaseUnwritten(n, now)
-	if len(d.Suppressed) != 1 {
-		t.Fatal("old reservation released a newer offer")
-	}
-}
-
 func claudeRecord(cwd, kind, content, reason string) string {
 	return fmt.Sprintf(`{"type":%q,"cwd":%q,"sessionId":"s","timestamp":"2026-01-01T00:00:00Z","entrypoint":"cli","message":{"role":%q,"content":%s,"stop_reason":%q}}`, kind, cwd, kind, content, reason) + "\n"
 }
@@ -1519,4 +1497,18 @@ func TestLargeVectorWindowRoundTrips(t *testing.T) {
 		t.Fatal(e)
 	}
 	sameVectors(t, d, want)
+}
+
+// A send that has no result yet leaves no mark, since the client may still refuse the note.
+func TestRunningSendLeavesNoMark(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for status, want := range map[string]int{"sending": 0, "delivered": 1} {
+		d := freshLive()
+		d.Notices["W-1"] = Notice{ID: "W-1", TurnStatus: status, Repo: "alpha", GoalRepo: "alpha", Opened: now, Offered: now}
+		d.expireSources(Scope{Sources: []string{"alpha"}}, now)
+		if len(d.Suppressed) != want {
+			t.Errorf("%s: %d marks", status, len(d.Suppressed))
+		}
+	}
 }
