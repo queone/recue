@@ -7,114 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/watch"
 )
-
-func TestHookDeadlineIndependentOfIndex(t *testing.T) {
-	t.Parallel()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	must(t, err)
-	p := pilot{disk: watch.LiveStore{Dir: t.TempDir()},
-		root:  root,
-		state: t.TempDir()}
-	scope := watch.Scope{Sources: []string{"a", "b"}}
-	must(t, privateJSON(filepath.Join(p.state, watch.ScopeFile), scope))
-	must(t, os.MkdirAll(filepath.Join(p.root, "a", ".git"), 0700))
-	for _, size := range []string{"small", "near limit"} {
-		err := p.disk.Update(func(d *watch.LiveData) error {
-			d.Paired = true
-			if size == "near limit" {
-				// One valid generation occupies almost half the budget, leaving room for
-				// the next atomic generation. Its raw vector data occupies 124 MiB.
-				vector := make([]float32, 1024)
-				windows := make([][]float32, 31*1024)
-				for i := range windows {
-					windows[i] = vector
-				}
-				d.TrailEntries = []watch.Entry{{Kind: watch.KindAgent, Repo: "b", Vecs: windows}}
-			}
-			return nil
-		})
-		must(t, err)
-		t.Run(size, func(t *testing.T) {
-			lock, err := os.Open(filepath.Join(p.disk.Dir, "lock"))
-			must(t, err)
-			defer lock.Close()
-			must(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX))
-			for _, client := range []string{"claude", "codex"} {
-				session := client + size
-				stop := watch.Signal{Client: client, Writer: "a", At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: session, Cwd: filepath.Join(p.root, "a"), Turn: "first"}}
-				record := func(s watch.Signal) string {
-					t.Helper()
-					start := time.Now()
-					out, err := p.recordHook(s, scope)
-					must(t, err)
-					if elapsed := time.Since(start); elapsed >= time.Second {
-						t.Fatalf("%s %s took %v", client, s.Hook.Event, elapsed)
-					}
-					return out
-				}
-				_, err := p.receiveStop(stop, "a")
-				must(t, err)
-				note := watch.NoteHeader(time.Now()) + "\nsource session cited"
-				readyNote(t, p, stop, note, "b")
-				prompt := stop
-				prompt.At = time.Now()
-				prompt.Hook.Event = "UserPromptSubmit"
-				prompt.Hook.Turn = "second"
-				other := prompt
-				other.Hook.ID += "other"
-				if record(other) != "" {
-					t.Fatal("wrong session received note")
-				}
-				got := record(prompt)
-				var out bytes.Buffer
-				must(t, hookContext(&out, got))
-				var result struct {
-					HookSpecificOutput struct{ HookEventName, AdditionalContext string }
-				}
-				must(t, json.Unmarshal(out.Bytes(), &result))
-				if result.HookSpecificOutput.AdditionalContext != note || result.HookSpecificOutput.HookEventName != "UserPromptSubmit" || record(prompt) != "" {
-					t.Fatal("prompt receipt", out.String())
-				}
-				stop.Hook.Turn = "second"
-				stop.At = time.Now()
-				_, err = p.receiveStop(stop, "a")
-				must(t, err)
-				prompt.Hook.Turn = "third"
-				prompt.At = time.Now()
-				if record(prompt) != "" {
-					t.Fatal("unfinished note delivered")
-				}
-				readyNote(t, p, stop, note, "b")
-				prompt.Hook.Turn = "fourth"
-				prompt.At = time.Now()
-				if record(prompt) != "" {
-					t.Fatal("late note carried forward")
-				}
-				var log bytes.Buffer
-				must(t, p.listTurns(&log))
-				if !strings.Contains(log.String(), "session "+session+" turn second late") {
-					t.Fatal(log.String())
-				}
-			}
-		})
-	}
-}
-
-// readyNote gives stop's receipt a ready note that has no saved finding.
-func readyNote(t *testing.T, p pilot, stop watch.Signal, note string, sources ...string) {
-	t.Helper()
-	status, err := p.stageNote(stop, "W-"+stop.Hook.ID+turnKey(stop), note, sources)
-	must(t, err)
-	_, err = p.settleReceipt(stop.Client, stop.Hook.ID, "W-"+stop.Hook.ID+turnKey(stop), status)
-	must(t, err)
-}
 
 // Drive the same persistent event queue as a verified client and inspect the
 // recording judge. The staged fixtures do not count as an ordinary-use result.
@@ -142,7 +40,6 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 			must(t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
 			l.git(l.root, "init", "-q")
 			oldRoot := filepath.Join(l.base, "removed-root")
-			grant := watch.Scope{AllRoot: oldRoot}
 			l.disk.Dir = filepath.Join(l.state, "watch", notes.RootKey(oldRoot))
 			must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": oldRoot}))
 			l.start(args...)
@@ -170,7 +67,6 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 `, stamp(2), cwd, cwd, stamp(3), stamp(4), final)
 				write(t, file, data)
 			}
-			stop := watch.Signal{Client: tc.client, Writer: tc.dest, At: time.Now(), Hook: watch.Hook{Event: "Stop", Last: final, Turn: "one", Cwd: cwd, Path: file, ID: "recipient"}}
 			if tc.outcome == "daily cap" {
 				l.writeLog(dailyCalls, time.Now())
 			}
@@ -217,14 +113,10 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 				t.Fatal(l.lastInput())
 			}
 			until(t, func() bool { return strings.Contains(l.turns(), " ready") })
-			prompt := stop
-			prompt.Hook.Event = "UserPromptSubmit"
-			prompt.Hook.Turn = "two"
-			prompt.At = time.Now()
-			out, err := p.recordHook(prompt, grant)
+			rec, err := readReceipt(p.receiptPath(tc.client, "recipient"))
 			must(t, err)
-			if !strings.Contains(out, " recue private-origin\n") || !strings.Contains(out, "source") || !strings.Contains(out, "keep manifest") {
-				t.Fatalf("the hook gave %q", out)
+			if !strings.Contains(rec.Note, " recue private-origin\n") || !strings.Contains(rec.Note, "source") || !strings.Contains(rec.Note, "keep manifest") {
+				t.Fatalf("the receipt holds %q", rec.Note)
 			}
 		})
 	}

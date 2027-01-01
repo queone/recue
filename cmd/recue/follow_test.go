@@ -442,59 +442,6 @@ func TestFollowLatencyAndReplacement(t *testing.T) {
 	}
 }
 
-// AT9: Stop and PostToolUse payloads change nothing and start no call; a prompt hook adds no second prompt
-// record and collects its note; one from a session that started outside the root starts a stopped service.
-func TestFollowHooksIgnoredButPrompt(t *testing.T) {
-	t.Parallel()
-	l := startLive(t, conflict)
-	l.plan("one")
-	until(t, func() bool { return strings.Contains(l.turns(), "turn one ready") })
-	state := func() string {
-		d, err := l.disk.Read()
-		must(t, err)
-		b, _ := json.Marshal(d)
-		return string(b)
-	}
-	before := state()
-	alpha := filepath.Join(l.root, "alpha")
-	for _, h := range []watch.Hook{
-		{Event: "Stop", ID: "a", Turn: "one", Cwd: alpha, Path: l.thread("a"), Last: "Awaiting Implement."},
-		{Event: "PostToolUse", ID: "a", Turn: "one", Cwd: alpha, Path: l.thread("a"), Tool: "apply_patch", ToolID: "x", Input: json.RawMessage(`{"command":"*** Begin Patch\n*** Add File: gavel/ac7-manifest.md\n+@ac other\n*** End Patch"}`), Output: json.RawMessage(`"Exit code: 0\nA gavel/ac7-manifest.md\n"`)},
-	} {
-		if out := l.hook("codex", h); out != "" {
-			t.Fatal(out)
-		}
-	}
-	time.Sleep(time.Second)
-	if state() != before || len(l.calls()) != 1 || strings.Count(l.turns(), "session a ") != 1 {
-		t.Fatal("a hook payload changed the store or started a call")
-	}
-	// The prompt hook collects the note and records no prompt; the follower records it from the transcript.
-	note := l.prompt("two")
-	if !strings.Contains(note, "keep manifest") {
-		t.Fatal(note)
-	}
-	time.Sleep(500 * time.Millisecond)
-	if d, _ := l.disk.Read(); d.Clients["a"].Turn != "one" {
-		t.Fatal("the prompt hook recorded a prompt")
-	}
-	// A session that started outside the root, now in alpha, starts a stopped service and collects its note.
-	l.crash()
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
-	stop := watch.Signal{Client: "claude", Writer: "alpha", Receipt: "end-out", At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "outside", Cwd: alpha}}
-	_, err := p.receiveStop(stop, "alpha")
-	must(t, err)
-	readyNote(t, p, stop, watch.NoteHeader(stop.At)+"\na note for outside", ".")
-	out := l.hook("claude", watch.Hook{Event: "UserPromptSubmit", ID: "outside", Cwd: alpha, Path: filepath.Join(l.base, "elsewhere", "outside.jsonl")})
-	if !strings.Contains(out, "a note for outside") {
-		t.Fatal(out)
-	}
-	until(t, func() bool { _, e := os.Stat(l.socket); return e == nil })
-	// The hook's service ends once no session in the root runs.
-	l.end("a")
-	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
-}
-
 // AT10 and AT2: a v0.11.0 store loads, and its hook-made session records end at the first scan. recue log lists
 // each running session by client and session ID.
 func TestFollowOldStoreAndLog(t *testing.T) {

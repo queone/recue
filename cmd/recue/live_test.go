@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/queone/recue/internal/notes"
+	"github.com/queone/recue/internal/push/pushtest"
 	"github.com/queone/recue/internal/watch"
 )
 
@@ -30,7 +30,8 @@ type liveWorld struct {
 	service *exec.Cmd
 }
 
-// startLive starts the service with session a running in the root. RECUE_RESCAN is 2s unless an option sets it.
+// startLive starts the service with session a running in the root. RECUE_RESCAN is 2s and RECUE_GRACE 5s unless
+// an option sets them.
 func startLive(t *testing.T, options ...string) *liveWorld {
 	t.Helper()
 	l := newLive(t)
@@ -50,7 +51,7 @@ func newLive(t *testing.T) *liveWorld {
 		must(t, os.MkdirAll(d, 0o700))
 	}
 	l.thread("a")
-	// A prompt hook starts a service of its own; stop any that holds the owner lock after the test's own ends.
+	// A recue mcp program or an old hook starts a service of its own; stop any that holds the owner lock after the test's own ends.
 	t.Cleanup(func() {
 		owner := filepath.Join(filepath.Dir(l.socket), "owner")
 		for range 50 {
@@ -91,7 +92,7 @@ func (l *liveWorld) start(options ...string) {
 	exe, e := os.Executable()
 	must(l.t, e)
 	cmd := exec.Command(exe, "watch-service")
-	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_RESCAN=2s")
+	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_RESCAN=2s", "RECUE_GRACE=5s")
 	cmd.Env = append(append(cmd.Env, options...), "RECUE_TEST_ROLE=recue")
 	cmd.Dir = l.root
 	must(l.t, cmd.Start())
@@ -202,27 +203,6 @@ func (l *liveWorld) turns() string {
 	return b.String()
 }
 
-// hook runs recue hook client with payload on its input and gives its output.
-func (l *liveWorld) hook(client string, h watch.Hook) string {
-	l.t.Helper()
-	exe, err := os.Executable()
-	must(l.t, err)
-	payload, err := json.Marshal(h)
-	must(l.t, err)
-	cmd := exec.Command(exe, "hook", client)
-	cmd.Dir = l.root
-	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue")
-	cmd.Stdin = bytes.NewReader(payload)
-	out, err := cmd.Output()
-	must(l.t, err)
-	return string(out)
-}
-
-// prompt runs the prompt hook of session a's turn in alpha and gives the note it collected.
-func (l *liveWorld) prompt(turn string) string {
-	return l.hook("codex", watch.Hook{Event: "UserPromptSubmit", ID: "a", Turn: turn, Cwd: filepath.Join(l.root, "alpha"), Path: l.thread("a")})
-}
-
 func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict)
@@ -249,7 +229,10 @@ func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 
 func TestLiveQuestionAndFeedback(t *testing.T) {
 	t.Parallel()
-	l := startLive(t, conflict)
+	l := newLive(t)
+	server := pushtest.NewAppServer(t, pushtest.Accept)
+	l.appServer(server.Socket)
+	l.start(conflict)
 	l.plan("one")
 	var id string
 	until(t, func() bool {
@@ -260,14 +243,10 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 		for k := range d.Notices {
 			id = k
 		}
-		return id != "" && strings.Contains(l.turns(), "turn one ready")
+		return id != "" && strings.Contains(l.turns(), "turn one delivered")
 	})
-	note := l.prompt("two")
-	if !strings.Contains(note, "keep manifest") || !strings.Contains(note, " recue private-origin") {
-		t.Fatal(note)
-	}
-	if again := l.prompt("three"); again != "" {
-		t.Fatal("note delivered twice")
+	if got := server.Notes(); len(got) != 1 || !strings.Contains(string(got[0].Items[0]), " recue private-origin") {
+		t.Fatal(got)
 	}
 	// recue close still closes a watcher finding.
 	l.okW(nil, "close", id, "useful", "already settled")
@@ -275,7 +254,6 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 		t.Fatalf("a second close: %d %q", code, errs)
 	}
 	l.okW(nil, "missed", "alpha/gavel/ac7-manifest.md", ".", "prior evidence")
-	until(t, func() bool { return strings.Contains(l.okW(nil, "log"), "display delay=") })
 	log := l.okW(nil, "log")
 	for _, s := range []string{"verdict=useful", "already settled", "prior evidence", "status=delivered"} {
 		if !strings.Contains(log, s) {
@@ -306,7 +284,7 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 				l.scope("alpha")
 			}
 			if mode == "late" {
-				l.prompt("two")
+				l.send("a", "two", "UserPromptSubmit", "")
 			}
 			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
 			until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
@@ -322,7 +300,7 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 					}
 					return len(d.Notices) == 0
 				case "late":
-					return strings.Contains(turns, "turn one late") && l.prompt("three") == ""
+					return strings.Contains(turns, "turn one late")
 				case "silence":
 					return len(d.Notices) == 0 && strings.Contains(turns, "turn one no finding")
 				}
@@ -351,19 +329,6 @@ func TestLiveClaimsAndBusyLock(t *testing.T) {
 	}
 }
 
-// AT2: a session is tracked while its client reports it running, and the service ends when none in the root runs.
-func TestLiveServiceLifetime(t *testing.T) {
-	t.Parallel()
-	l := startLive(t)
-	l.send("a", "1", "UserPromptSubmit", "")
-	l.send("b", "2", "UserPromptSubmit", "")
-	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 2 })
-	l.end("a")
-	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Clients) == 1 })
-	l.end("b")
-	until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
-}
-
 func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 	t.Parallel()
 	l := startLive(t, conflict, "RECUE_FAKE_WAIT_GATE=1")
@@ -384,26 +349,13 @@ func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 		t.Fatalf("expected one shared call, got %d", n)
 	}
 }
-func TestUnscopedHookDoesNoWork(t *testing.T) {
-	t.Parallel()
-	w := newWatchWorld(t, "alpha")
-	wh := watch.Hook{Event: "UserPromptSubmit", ID: "outside", Cwd: w.root, Path: "does-not-exist"}
-	b, e := json.Marshal(wh)
-	must(t, e)
-	p := pilot{root: w.root, state: w.state, disk: watch.LiveStore{Dir: filepath.Join(w.state, "watch")}}
-	must(t, p.hook("claude", bytes.NewReader(b)))
-	if _, e = os.Stat(p.disk.Dir); !os.IsNotExist(e) || len(w.calls()) != 0 || w.embedRuns() != 0 {
-		t.Fatal("outside hook created watcher state or started work")
-	}
-}
-
 func TestUnsafeSocketDirectory(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "socket")
 	must(t, os.Mkdir(dir, 0755))
 	must(t, os.Chmod(dir, 0755))
 	if e := privateEndpoint(filepath.Join(dir, "socket")); e == nil {
-		t.Fatal("would send hook into publicly owned namespace")
+		t.Fatal("would connect in a publicly owned folder")
 	}
 }
 func TestLiveRootMiss(t *testing.T) {
@@ -500,62 +452,6 @@ func TestStopRefreshRedactsInvalidTranscript(t *testing.T) {
 		t.Fatal("unexpected ingestion diagnostic or judge call")
 	}
 }
-func TestDeliverNamesTheFailedStep(t *testing.T) {
-	t.Parallel()
-	dir, e := os.MkdirTemp("/tmp", "recue-deliver-")
-	must(t, e)
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	cases := []struct {
-		name, want string
-		serve      func(net.Conn)
-	}{
-		{"silent", "no greeting, so the event was not sent", func(net.Conn) {}},
-		{"late", "the event was sent but no reply came", func(c net.Conn) {
-			_, _ = c.Write([]byte{1})
-			var sig watch.Signal
-			_ = json.NewDecoder(c).Decode(&sig)
-		}},
-		{"refused", "the watcher refused the event", func(c net.Conn) {
-			_, _ = c.Write([]byte{1})
-			var sig watch.Signal
-			if json.NewDecoder(c).Decode(&sig) == nil {
-				_, _ = c.Write([]byte{0})
-			}
-		}},
-		{"prompt", "", func(c net.Conn) {
-			_, _ = c.Write([]byte{1})
-			var sig watch.Signal
-			if json.NewDecoder(c).Decode(&sig) == nil && sig.Hook.ID == "s" {
-				_, _ = c.Write([]byte{1})
-			}
-		}},
-	}
-	for _, tc := range cases {
-		socket := filepath.Join(dir, tc.name+".sock")
-		l, e := net.Listen("unix", socket)
-		must(t, e)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			c, e := l.Accept()
-			if e != nil {
-				return
-			}
-			tc.serve(c)
-			time.Sleep(300 * time.Millisecond)
-			c.Close()
-		}()
-		e = deliver(socket, watch.Signal{Hook: watch.Hook{ID: "s"}}, time.Now().Add(200*time.Millisecond))
-		<-done
-		l.Close()
-		if tc.want == "" && e != nil || tc.want != "" && (e == nil || !strings.Contains(e.Error(), tc.want)) {
-			t.Fatalf("%s: got %v, want %q", tc.name, e, tc.want)
-		}
-	}
-	if e := deliver(filepath.Join(dir, "absent.sock"), watch.Signal{}, time.Now().Add(time.Second)); e == nil || !strings.Contains(e.Error(), "could not connect") {
-		t.Fatalf("absent socket: %v", e)
-	}
-}
 
 // The follower logs the timing of each event it records. A paused prompt recovers and records in one transaction.
 func TestTimingLogSplitsAFollowedEvent(t *testing.T) {
@@ -608,69 +504,6 @@ func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 		if len(line) > 1024 {
 			t.Fatalf("line of %d bytes", len(line))
-		}
-	}
-}
-
-// refusingService answers every event on socket with the reply byte answer and counts accepts.
-func refusingService(t *testing.T, socket string, answer byte) chan int {
-	t.Helper()
-	ln, e := net.Listen("unix", socket)
-	must(t, e)
-	t.Cleanup(func() { ln.Close() })
-	accepts := make(chan int, 1)
-	go func() {
-		n := 0
-		defer func() { accepts <- n }()
-		ln.(*net.UnixListener).SetDeadline(time.Now().Add(1500 * time.Millisecond))
-		for {
-			c, e := ln.Accept()
-			if e != nil {
-				return
-			}
-			n++
-			_, _ = c.Write([]byte{1})
-			var sig watch.Signal
-			if json.NewDecoder(c).Decode(&sig) == nil {
-				_, _ = c.Write([]byte{answer})
-			}
-			c.Close()
-		}
-	}()
-	return accepts
-}
-
-// A refused hook warns once and neither retries nor starts the service. It pauses only
-// when the service says its own pause failed, and says when its pause fails too.
-func TestHookRefusalWarnsOnce(t *testing.T) {
-	t.Parallel()
-	dir, e := os.MkdirTemp("/tmp", "recue-refuse-")
-	must(t, e)
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	blocked := filepath.Join(dir, "file")
-	must(t, os.WriteFile(blocked, nil, 0600))
-	for i, tc := range []struct {
-		answer    byte
-		store     string
-		want, gap string
-	}{
-		{replyRefused, filepath.Join(dir, "paused-by-service"), "could not record UserPromptSubmit; see recue log", ""},
-		{replyRefusedUnpaused, filepath.Join(dir, "paused-by-hook"), "could not record UserPromptSubmit; see recue log", "could not record"},
-		{replyRefusedUnpaused, filepath.Join(blocked, "store"), "and could not pause observation", ""},
-	} {
-		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", i))
-		accepts := refusingService(t, socket, tc.answer)
-		p := pilot{socket: socket, disk: watch.LiveStore{Dir: tc.store}}
-		launched := 0
-		e := p.send(watch.Signal{Hook: watch.Hook{ID: "s", Event: "UserPromptSubmit"}}, "alpha", time.Now().Add(time.Second), func() error { launched++; return nil })
-		if e == nil || !strings.Contains(e.Error(), tc.want) {
-			t.Fatalf("case %d: got %v", i, e)
-		}
-		if n := <-accepts; n != 1 || launched != 0 {
-			t.Fatalf("case %d: hook connected %d times and started the service %d times", i, n, launched)
-		}
-		if gap := p.disk.Paused(); tc.gap == "" && gap != "" && !strings.Contains(gap, "not a directory") || tc.gap != "" && !strings.Contains(gap, tc.gap) {
-			t.Fatalf("case %d: pause %q", i, gap)
 		}
 	}
 }

@@ -11,8 +11,7 @@ soon as it is ready.
 `recue` only reads the repositories. It writes nothing but its own index, findings and log, in its state
 folder.
 
-`recue` is being redesigned as one session watcher that needs no hooks. See `## Product Direction` in
-`arch.md`.
+`recue` is being redesigned as one session watcher. See `## Product Direction` in `arch.md`.
 
 ## Why
 
@@ -29,7 +28,7 @@ transcript and Codex rollout, keeping a copy, replace `[rede private-origin]` wi
 and `rede question` with `recue question`; and remove each `rede hook` entry from the Claude settings and
 the Codex hooks file.
 
-Install or upgrade recue and register its watcher with Claude Code and Codex on your PATH:
+Install or upgrade recue and add it to Claude Code and Codex on your PATH:
 
 ```sh
 go run github.com/queone/recue/cmd/recue@latest install
@@ -40,9 +39,9 @@ messages, replies and plan writes from any folder can supply evidence for a live
 call or an explicit `backtest --judge`. Choose `individual` for a folder list or `off` to disable
 observation. Enter keeps the current choice. Fresh installations start off.
 
-If you already selected `all`, the upgraded binary uses it on first run, including from an old
-prompt hook. The upgrade stops the old watcher and keeps its state. Older binaries cannot read
-the upgraded store. For a new hook installation, restart the clients and review hook trust.
+Each session that you open from then on keeps recue running. Both clients list it as an MCP server
+named `recue`; it offers no tools. The installer also removes the hooks that recue used through v0.17.0,
+restarts the watcher and keeps its state. Older binaries cannot read the upgraded store.
 
 Run `recue install` again after adding a client or changing scope. For the binary alone,
 use `go install github.com/queone/recue/cmd/recue@latest`. See the v0.1 upgrade instructions
@@ -90,19 +89,17 @@ scope you chose at install. At most 30 such turns a day get a judge call.
 A ready finding goes straight into the session as a short note, which opens with its time and
 `recue private-origin`. An idle Claude Code session starts a turn: you see "Message from @recue", then the
 agent shows the note. Codex shows it on its next turn. The agent asks you before it acts on it. If you
-have already replied, the finding counts as late and is not sent. When recue cannot reach a session, the
-finding waits for your next prompt there.
+have already replied, the finding counts as late and is not sent. When recue cannot reach a session, it
+tries again every 30 s until you reply.
 
 Run `recue log` to see each finding and its status. Record feedback with
 `recue close W-ID useful|wrong|late REASON`.
 
-The watcher finds each running session and reads its transcript as it is written. Of the
-five watcher events the installer registers in each client's user hooks, it uses only the
-prompt, to start the watcher and collect a note that was not pushed. To remove them,
-delete only the command entries that invoke `recue hook claude` or `recue hook codex` from
-the files named by the installer. Keep other hooks in the same event. The private live store
+The watcher finds each running session and reads its transcript as it is written. The private live store
 retains current plan ideas and 30 days of messages and versions within 256 MiB.
 After a week, review timely useful notices, late or wrong notices, skips and misses.
+
+To take recue out of both clients, run `claude mcp remove -s user recue` and `codex mcp remove recue`.
 
 ## Upgrade from v0.1
 
@@ -113,7 +110,7 @@ state folder, check with `ps -p PID -o command=` that it is a running `rede serv
 ### Usage
 
 ```text
-recue v0.17.0
+recue v0.18.0
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 
@@ -122,21 +119,23 @@ Usage
 
 Commands
   install
-    Register watcher hooks and select off, individual folders, or all interactive sessions.
+    Add recue to Claude Code and Codex, so that each new session runs recue mcp.
+    Select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
     For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
-    Remove only recue hook commands from the user settings named during setup.
+    Remove the hooks that older versions registered, and restart the watch service.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  hook claude|codex
-    Take a client hook. Only a prompt is used; it can collect a note that was not pushed.
+  mcp
+    Keep the watch service running for as long as a session is open. Each client
+    runs this with every session. It is an MCP server that offers no tools.
 
   watch-service
     Follow each running session's transcript, and push each ready note into its
-    session. A prompt hook starts this service.
+    session. recue mcp starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan in scope.

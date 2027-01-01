@@ -137,20 +137,14 @@ func (l *liveWorld) expect(sig watch.Signal, receipt, finding string) {
 	}
 }
 
-// ask runs the prompt hook for sig's session in this process and gives the note it collects.
-func (l *liveWorld) ask(sig watch.Signal) string {
+// typed adds the user's next prompt to sig's transcript.
+func (l *liveWorld) typed(sig watch.Signal) {
 	l.t.Helper()
-	p := l.runner()
-	scope, err := p.scope()
-	must(l.t, err)
-	l.items++
-	sig.At, sig.Hook.Event, sig.Receipt = time.Now(), "UserPromptSubmit", ""
-	if sig.Client == "codex" {
-		sig.Hook.Turn = "turn-" + strconv.Itoa(l.items)
+	if sig.Client == "claude" {
+		l.claudePrompt(sig.Hook.ID, "yes, go on")
+	} else {
+		l.send(sig.Hook.ID, "later", "UserPromptSubmit", "")
 	}
-	out, err := p.recordHook(sig, scope)
-	must(l.t, err)
-	return out
 }
 
 // AT1: through the whole service, a finding reaches a Claude inbox with no prompt, once.
@@ -190,9 +184,6 @@ func TestPushClaudeEndToEnd(t *testing.T) {
 	if log := l.okW(nil, "log"); !strings.Contains(log, "status=delivered") || strings.Contains(log, "display delay") {
 		t.Fatal(log)
 	}
-	if out := l.hook("claude", watch.Hook{Event: "UserPromptSubmit", ID: "r1", Cwd: filepath.Join(l.root, "alpha")}); out != "" {
-		t.Fatal("the hook gave the note again:", out)
-	}
 }
 
 // inForm is a note as the push to Claude Code puts it, in the client's form for a named sender.
@@ -209,39 +200,32 @@ func inboxNote(t *testing.T, inbox *pushtest.Inbox) string {
 	return m.Message.Content
 }
 
-// Each way to give a note keeps its text. Only the push to Claude puts it in the client's form.
+// A push keeps the note's text. Only the push to Claude puts it in the client's form.
 func TestNoteOnEachWay(t *testing.T) {
 	t.Parallel()
 	note := noteText(time.Now(), sampleFinding())
-	for _, client := range []string{"claude", "codex"} {
-		for _, way := range []string{"push", "hook"} {
-			t.Run(client+" "+way, func(t *testing.T) {
-				t.Parallel()
-				l := newLive(t)
-				inbox, server := pushtest.NewInbox(t), pushtest.NewAppServer(t, pushtest.Accept)
-				id := map[string]string{"claude": "r1", "codex": "a"}[client]
-				l.inbox("r1", inbox.Socket)
-				l.appServer(server.Socket)
-				sig := l.ready(client, id)
-				must(t, l.runner().receipt(client, id, func(r *turnReceipt) error { r.Note = note; return nil }))
-				got, want := "", note
-				switch {
-				case way == "hook":
-					got = l.ask(sig)
-				case client == "claude":
-					must(t, l.runner().pushNote(client, id))
-					got, want = inboxNote(t, inbox), inForm(note)
-				default:
-					must(t, l.runner().pushNote(client, id))
-					var item struct{ Content []struct{ Text string } }
-					must(t, json.Unmarshal(server.Notes()[0].Items[0], &item))
-					got = item.Content[0].Text
-				}
-				if got != want {
-					t.Fatalf("got\n%s\nwant\n%s", got, want)
-				}
-			})
-		}
+	for client, id := range map[string]string{"claude": "r1", "codex": "a"} {
+		t.Run(client, func(t *testing.T) {
+			t.Parallel()
+			l := newLive(t)
+			inbox, server := pushtest.NewInbox(t), pushtest.NewAppServer(t, pushtest.Accept)
+			l.inbox("r1", inbox.Socket)
+			l.appServer(server.Socket)
+			l.ready(client, id)
+			must(t, l.runner().receipt(client, id, func(r *turnReceipt) error { r.Note = note; return nil }))
+			must(t, l.runner().pushNote(client, id))
+			got, want := "", note
+			if client == "claude" {
+				got, want = inboxNote(t, inbox), inForm(note)
+			} else {
+				var item struct{ Content []struct{ Text string } }
+				must(t, json.Unmarshal(server.Notes()[0].Items[0], &item))
+				got = item.Content[0].Text
+			}
+			if got != want {
+				t.Fatalf("got\n%s\nwant\n%s", got, want)
+			}
+		})
 	}
 }
 
@@ -257,21 +241,52 @@ func TestReceiptFromV0160(t *testing.T) {
 		t.Fatal(old.Note)
 	}
 	inbox := pushtest.NewInbox(t)
-	for _, id := range []string{"pushed", "hooked"} {
-		sig := l.ready("claude", id)
-		write(t, l.runner().receiptPath("claude", id), strings.NewReplacer("@SESSION", id, "@KEY", sig.Receipt, "@NOTICE", noticeOf(sig),
-			"@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(saved)))
-		if id == "hooked" {
-			if got := l.ask(sig); got != old.Note {
-				t.Fatalf("the hook gave %q", got)
-			}
-			continue
-		}
-		l.inbox(id, inbox.Socket)
-		must(t, l.runner().pushNote("claude", id))
-		if got := inboxNote(t, inbox); got != inForm(old.Note) {
-			t.Fatalf("pushed %q", got)
-		}
+	sig := l.ready("claude", "pushed")
+	write(t, l.runner().receiptPath("claude", "pushed"), strings.NewReplacer("@SESSION", "pushed", "@KEY", sig.Receipt, "@NOTICE", noticeOf(sig),
+		"@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(saved)))
+	l.inbox("pushed", inbox.Socket)
+	must(t, l.runner().pushNote("claude", "pushed"))
+	if got := inboxNote(t, inbox); got != inForm(old.Note) {
+		t.Fatalf("pushed %q", got)
+	}
+}
+
+// What v0.17.0 saved still loads: a ready note is pushed once, and the result that its prompt hook queued settles
+// the other finding. v0.17.0 wrote the files in testdata, with findings from the year 2100, so that none expires.
+func TestStateFromV0170(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	dir := filepath.Join("testdata", "v0.17.0")
+	inbox := pushtest.NewInbox(t)
+	sigs := map[string]watch.Signal{}
+	for _, id := range []string{"pushed", "given"} {
+		sigs[id] = l.ended("claude", id)
+	}
+	must(t, os.MkdirAll(l.disk.Dir, 0o700))
+	must(t, os.CopyFS(l.disk.Dir, os.DirFS(filepath.Join(dir, "store"))))
+	fill := func(name, id, to string) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		must(t, err)
+		sig := sigs[id]
+		write(t, to, strings.NewReplacer("@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(b)))
+	}
+	for id := range sigs {
+		fill("receipt-"+id+".json", id, l.runner().receiptPath("claude", id))
+	}
+	fill("prompt-outcome.json", "given", filepath.Join(l.disk.Dir, "events", "00000000000000000001-given.json"))
+	l.expect(sigs["pushed"], "ready", "ready")
+	l.expect(sigs["given"], "delivered", "ready")
+	l.inbox("pushed", inbox.Socket)
+	l.inbox("given", inbox.Socket)
+	l.start("RECUE_RESCAN=300ms")
+	until(t, func() bool {
+		_, pushed, _ := l.statuses(sigs["pushed"])
+		_, given, _ := l.statuses(sigs["given"])
+		return pushed == "delivered" && given == "delivered"
+	})
+	time.Sleep(time.Second)
+	if inboxNote(t, inbox) != inForm(testNote) {
+		t.Fatal(inbox.Got())
 	}
 }
 
@@ -288,12 +303,9 @@ func TestPushCodexEndToEnd(t *testing.T) {
 	if len(got) != 1 || got[0].Thread != "a" || len(got[0].Items) != 1 || !strings.Contains(string(got[0].Items[0]), "keep manifest") {
 		t.Fatal(got)
 	}
-	if out := l.prompt("two"); out != "" {
-		t.Fatal("the hook gave the note again:", out)
-	}
 }
 
-// AT3: a note that was surely not sent is ready again, and the next prompt hook gives it once.
+// AT3: a note that was surely not sent is ready again, and a later try sends it once.
 func TestPushSurelyNotSent(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"claude no listener", "codex no listener", pushtest.DropInitialize, pushtest.Refuse} {
@@ -321,14 +333,21 @@ func TestPushSurelyNotSent(t *testing.T) {
 			if mode == pushtest.Refuse && len(server.Notes()) != 1 {
 				t.Fatal("the server never had the call it refused")
 			}
-			if out := l.ask(sig); out != testNote {
-				t.Fatalf("the hook gave %q", out)
+			inbox, good := pushtest.NewInbox(t), pushtest.NewAppServer(t, pushtest.Accept)
+			if client == "claude" {
+				files, err := filepath.Glob(filepath.Join(l.claude, "sessions", "*.json"))
+				must(t, err)
+				for _, file := range files {
+					must(t, os.Remove(file))
+				}
+				l.inbox(id, inbox.Socket)
+			} else {
+				l.appServer(good.Socket)
 			}
-			if out := l.ask(sig); out != "" {
-				t.Fatal("the hook gave the note twice")
-			}
-			must(t, l.runner().drain())
+			must(t, l.runner().retryNotes())
+			must(t, l.runner().retryNotes())
 			l.expect(sig, "delivered", "delivered")
+			until(t, func() bool { return len(inbox.Got())+len(good.Notes()) == 1 })
 		})
 	}
 }
@@ -346,15 +365,15 @@ func TestPushUnknownResult(t *testing.T) {
 		t.Fatal(log)
 	}
 	must(t, l.runner().pushNote("codex", "a"))
-	l.start()
+	l.start("RECUE_RESCAN=200ms")
 	time.Sleep(time.Second)
-	if n := len(server.Notes()); n != 1 || l.ask(sig) != "" {
+	if n := len(server.Notes()); n != 1 {
 		t.Fatalf("%d sends", n)
 	}
 	l.expect(sig, "unconfirmed", "unconfirmed")
 }
 
-// AT5: a prompt in the transcript makes the note late, with no hook and with the turn end's own timestamp.
+// AT5: a prompt in the transcript makes the note late, also with the turn end's own timestamp.
 func TestPushLateByTranscript(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
@@ -365,11 +384,7 @@ func TestPushLateByTranscript(t *testing.T) {
 		sig := l.ready(client, id)
 		before, err := os.ReadFile(sig.Hook.Path)
 		must(t, err)
-		if client == "claude" {
-			l.claudePrompt(id, "yes, go on")
-		} else {
-			l.send(id, "later", "UserPromptSubmit", "")
-		}
+		l.typed(sig)
 		// Every new line takes the end record's timestamp.
 		all, err := os.ReadFile(sig.Hook.Path)
 		must(t, err)
@@ -464,10 +479,10 @@ func TestPushRaces(t *testing.T) {
 			l.appServer(server.Socket)
 			sig := l.ready("codex", "a")
 			var newer watch.Signal
-			given, away := "unset", l.disk.Dir+".away"
+			away := l.disk.Dir + ".away"
 			server.OnNote = func() {
 				if tc.during == "prompt" {
-					given = l.ask(sig)
+					l.typed(sig)
 				} else {
 					newer = l.ended("codex", "a")
 				}
@@ -480,8 +495,8 @@ func TestPushRaces(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); _ = r.pushNote("codex", "a") }()
 			<-done
-			if tc.during == "prompt" && given != "" {
-				t.Fatalf("the hook gave %q during the send", given)
+			if tc.during == "prompt" {
+				must(t, r.retryNotes())
 			}
 			if tc.during == "turn and restart" {
 				must(t, os.RemoveAll(l.disk.Dir))
@@ -555,28 +570,13 @@ func TestPushRestartAtEachWrite(t *testing.T) {
 			s := l.ready("codex", "a")
 			hold(l, s)
 			mark(l, s, "sending")
-			l.ask(s)
+			l.typed(s)
 			mark(l, s, "ready")
-			got, err := l.runner().settleReceipt("codex", "a", noticeOf(s), "ready")
-			must(l.t, err)
-			l.expect(s, "late", "ready")
-			if got != "late" {
-				l.t.Fatal(got)
-			}
 			return s
 		}, 0, "late"},
-		{"hook first", func(l *liveWorld) watch.Signal {
-			s := l.ready("codex", "a")
-			if l.ask(s) != testNote {
-				l.t.Fatal("no note from the hook")
-			}
-			return s
-		}, 0, "delivered"},
 		{"prompt before the receipt was ready", func(l *liveWorld) watch.Signal {
 			s := l.saved("codex", "a")
-			if l.ask(s) != "" {
-				l.t.Fatal("a pending note was given")
-			}
+			l.typed(s)
 			return s
 		}, 0, "late"},
 	} {
@@ -593,9 +593,6 @@ func TestPushRestartAtEachWrite(t *testing.T) {
 			if n := len(server.Notes()); n != tc.sends {
 				t.Fatalf("%d sends, want %d", n, tc.sends)
 			}
-			if out := l.ask(sig); out != "" {
-				t.Fatalf("a later hook gave %q", out)
-			}
 		})
 	}
 }
@@ -603,7 +600,7 @@ func TestPushRestartAtEachWrite(t *testing.T) {
 // What changes while the push waits to claim the note still stops the send.
 func TestPushChecksAgainAfterClaim(t *testing.T) {
 	t.Parallel()
-	for change, want := range map[string]string{"pause": "ready", "scope": "ready", "prompt": "late", "hook only": "late"} {
+	for change, want := range map[string]string{"pause": "ready", "scope": "ready", "prompt": "late"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			l := newLive(t)
@@ -623,8 +620,6 @@ func TestPushChecksAgainAfterClaim(t *testing.T) {
 					must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]any{"root": l.root, "sources": []string{"beta"}}))
 				case "prompt":
 					l.send("a", "later", "UserPromptSubmit", "")
-				case "hook only":
-					l.ask(sig)
 				}
 			}
 			must(t, r.pushNote("codex", "a"))
@@ -639,7 +634,7 @@ func TestPushChecksAgainAfterClaim(t *testing.T) {
 	}
 }
 
-// When the store fails on the claim, the hook gets the note back only once the finding is ready again.
+// When the store fails on the claim, no later try sends the note until the finding is surely ready again.
 func TestPushClaimError(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
@@ -653,9 +648,7 @@ func TestPushClaimError(t *testing.T) {
 	if err := l.runner().pushNote("codex", "a"); err == nil {
 		t.Fatal("no error")
 	}
-	if out := l.ask(sig); out != "" {
-		t.Fatalf("the hook gave %q while the finding was unknown", out)
-	}
+	must(t, l.runner().retryNotes())
 	write(t, current, string(good))
 	l.expect(sig, "sending", "ready")
 	if len(server.Notes()) != 0 {
@@ -663,12 +656,13 @@ func TestPushClaimError(t *testing.T) {
 	}
 }
 
-// A claim that fails once, on a store that then works, leaves the note for the hook and is no failure.
+// A claim that fails once, on a store that then works, leaves the note for the next try and is no failure.
 func TestPushClaimErrorRecovers(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
 	sig := l.ready("codex", "a")
-	l.appServer(pushtest.NewAppServer(t, pushtest.Accept).Socket)
+	server := pushtest.NewAppServer(t, pushtest.Accept)
+	l.appServer(server.Socket)
 	current := filepath.Join(l.disk.Dir, "current")
 	good, err := os.ReadFile(current)
 	must(t, err)
@@ -680,8 +674,10 @@ func TestPushClaimErrorRecovers(t *testing.T) {
 	}
 	must(t, r.pushNote("codex", "a"))
 	l.expect(sig, "ready", "ready")
-	if out := l.ask(sig); out != testNote {
-		t.Fatalf("the hook gave %q", out)
+	must(t, l.runner().retryNotes())
+	l.expect(sig, "delivered", "delivered")
+	if len(server.Notes()) != 1 {
+		t.Fatalf("%d sends", len(server.Notes()))
 	}
 }
 
@@ -700,14 +696,10 @@ func TestUnreadableReceiptKeepsFinding(t *testing.T) {
 }
 
 // A push that claims its note after the startup read keeps its finding, though a newer turn holds the receipt.
-// So does a note that the hook gave.
 func TestDropUnheldLeavesOtherResults(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	sending, orphan, given := l.ready("codex", "a"), l.ready("claude", "r1"), l.ready("claude", "r2")
-	if l.ask(given) != testNote {
-		t.Fatal("no note from the hook")
-	}
+	sending, orphan := l.ready("codex", "a"), l.ready("claude", "r1")
 	read, err := l.disk.Read()
 	must(t, err)
 	r := l.runner()
@@ -719,11 +711,9 @@ func TestDropUnheldLeavesOtherResults(t *testing.T) {
 	if claimed != "sending" || late != "late" {
 		t.Fatalf("running send %q, orphan %q", claimed, late)
 	}
-	must(t, r.drain())
-	l.expect(given, "delivered", "delivered")
 }
 
-// AT9: an endpoint or session that recue cannot trust gets nothing, and the note waits for the hook.
+// AT9: an endpoint or session that recue cannot trust gets nothing, and the note waits.
 func TestPushUnsafeEndpoint(t *testing.T) {
 	t.Parallel()
 	for _, fault := range []string{"open folder", "not a socket", "dead process", "reused process", "two files", "linked"} {
@@ -776,7 +766,7 @@ func TestPushUnsafeEndpoint(t *testing.T) {
 	}
 }
 
-// AT10: a stalled server holds up neither the store nor another session's hook, and the push ends in time.
+// AT10: a stalled server holds up neither the store nor another session's note, and the push ends in time.
 func TestPushStallBlocksNothing(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
@@ -795,8 +785,13 @@ func TestPushStallBlocksNothing(t *testing.T) {
 		t.Fatalf("a store update took %s", d)
 	}
 	step = time.Now()
-	if out := l.ask(other); out != testNote || time.Since(step) > time.Second {
-		t.Fatalf("another session's hook gave %q after %s", out, time.Since(step))
+	l.typed(other)
+	must(t, l.runner().pushNote("codex", "b"))
+	if d := time.Since(step); d > time.Second {
+		t.Fatalf("another session's late note took %s", d)
+	}
+	if r, _, _ := l.statuses(other); r != "late" {
+		t.Fatalf("another session's note is %q", r)
 	}
 	select {
 	case <-done:
@@ -808,6 +803,55 @@ func TestPushStallBlocksNothing(t *testing.T) {
 		t.Fatalf("the push took %s", d)
 	}
 	l.expect(sig, "unconfirmed", "unconfirmed")
+}
+
+// Waiting notes are tried side by side: a stalled server for some does not delay the one that can be sent.
+func TestWaitingNotesSideBySide(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	server, inbox := pushtest.NewAppServer(t, pushtest.Stall), pushtest.NewInbox(t)
+	l.appServer(server.Socket)
+	l.inbox("r1", inbox.Socket)
+	l.ready("claude", "r1")
+	for _, id := range []string{"a", "b", "c", "d"} {
+		l.ready("codex", id)
+	}
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- l.runner().retryNotes() }()
+	until(t, func() bool { return len(inbox.Got()) == 1 })
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("the reachable session waited %s", d)
+	}
+	must(t, <-done)
+	if d := time.Since(start); d > 9*time.Second {
+		t.Fatalf("four stalled sends took %s", d)
+	}
+}
+
+// When a newer turn takes a waiting note's place and the store cannot record it, the error is not lost: the next
+// start makes the note late.
+func TestReplacedNoteNotSaved(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	sig := l.ready("claude", "r1")
+	current := filepath.Join(l.disk.Dir, "current")
+	good, err := os.ReadFile(current)
+	must(t, err)
+	write(t, current, "broken")
+	newer := sig
+	newer.At, newer.Receipt = time.Now(), "another-end"
+	if _, err = l.runner().receiveStop(newer, newer.Writer); err == nil {
+		t.Fatal("no error")
+	}
+	write(t, current, string(good))
+	d, err := l.disk.Read()
+	must(t, err)
+	if got := d.Notices[noticeOf(sig)].TurnStatus; got != "ready" {
+		t.Fatalf("finding %q before the next start", got)
+	}
+	l.start()
+	until(t, func() bool { d, _ := l.disk.Read(); return d.Notices[noticeOf(sig)].TurnStatus == "late" })
 }
 
 // chain appends records to a Claude transcript in alpha, each one the child of the record before it, also from
@@ -900,7 +944,7 @@ func TestPushFollowsSession(t *testing.T) {
 				}
 				return
 			}
-			// One session takes the push. The other has no inbox and takes the hook.
+			// One session takes the push. The other has no inbox, so its note waits.
 			for _, id := range []string{"s1", "s2"} {
 				sig := l.ready("claude", id)
 				line, _ := json.Marshal(rec{"type": "system", "subtype": "note", "timestamp": time.Now().Format(time.RFC3339Nano), "sessionId": id, "cwd": plain, "isSidechain": false})
@@ -910,10 +954,7 @@ func TestPushFollowsSession(t *testing.T) {
 					l.expect(sig, "delivered", "delivered")
 					continue
 				}
-				sig.Hook.Cwd = plain
-				if out := l.ask(sig); out != testNote {
-					t.Fatalf("the hook gave %q in the new folder", out)
-				}
+				l.expect(sig, "ready", "ready")
 			}
 		})
 	}

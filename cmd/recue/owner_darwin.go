@@ -35,7 +35,7 @@ func watcherSignal(socket string, pid int) (func() error, error) {
 		return nil, errno
 	}
 	if size != 32 || token[5] != uint32(pid) {
-		return nil, errors.New("legacy watcher socket and owner PID disagree")
+		return nil, errors.New("the watch-service socket and owner PID disagree")
 	}
 	return func() error {
 		lib, err := purego.Dlopen("/usr/lib/libproc.dylib", purego.RTLD_NOW)
@@ -50,7 +50,7 @@ func watcherSignal(socket string, pid int) (func() error, error) {
 		var send func(*[8]uint32, int32) int32
 		purego.RegisterFunc(&send, sym)
 		if send(&token, int32(syscall.SIGTERM)) != 0 {
-			return errors.New("could not stop the verified legacy watcher")
+			return errors.New("could not stop the verified watch-service")
 		}
 		return nil
 	}, nil

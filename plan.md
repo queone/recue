@@ -22,31 +22,12 @@ Highest IE number used: 15
   - Remaining watcher checks cover concurrent starts, idle and excluded sessions,
     interrupted writes, recovery at the storage limit, silence when five goals agree,
     approval appended during a call, replay after restart, verdicts, older state and
-    changed goal wording. Check whether the log distinguishes a slow acknowledgment
-    from a lost event, explains skipped stops and describes offline pruning correctly.
+    changed goal wording. Check whether the log explains skipped stops and describes
+    offline pruning correctly.
     Verify that expired metadata is pruned while replay protection still works.
-  - Evidence of a slow acknowledgment: Codex showed `Hook failed` on three prompts on
-    December 28. Each prompt reached Codex. Each `UserPromptSubmit` hook exited 1 after
-    about one second, and the watcher's latest error for the session was `i/o timeout`.
-    In `cmd/recue/live.go`, one 1-second deadline covers the dial, the greeting and the
-    reply after the watcher handles the event, and the hook also pauses the repository.
-    The warning now names the step that failed, and the service's `timings` file splits
-    each reply into store steps. Use them to find which wait expires and whether the
-    watcher records each prompt, so a warning tells the user whether an event was lost
-    or its reply was late.
-  - All three prompts appear in the watcher's index, but transcript catch-up could
-    explain that, so live receipt stays unknown for them. In a later Codex session,
-    the watcher saved the matching turn ID and hook timestamp, and the hook timed out
-    after 1.044 seconds. That confirms live receipt for that one event.
   - The plan for the Python-free embedder was open for about six minutes in Claude
     Code, and the watcher recorded no plan stop or notice. The cause is open.
-  - The watch service outlives its clients when Codex runs through its app-server
-    daemon. `clientProcess` in `cmd/recue/live.go` records the first ancestor named
-    `codex`, which is the long-lived daemon, so a Codex session never looks ended and
-    the service never exits. After every session closed, the index still held two
-    Codex clients tied to that daemon, both in the root folder. One of them was later
-    confirmed as an ordinary Codex session resumed by the user, so their IDs prove
-    nothing about `parle`. Still check whether `parle`'s Codex reviews are tracked.
+  - Check whether `parle`'s Codex reviews are tracked as sessions.
   - For replay scoring, label conflicts and agreements, set pass marks before scoring,
     and calibrate on separate plans. On held-out plans, report missed goals and false
     warnings separately; count unreconstructed plans as misses and incomplete inputs
@@ -82,54 +63,20 @@ Highest IE number used: 15
     `recue` shows a useful, cited finding from another session inside Codex before
     the user approves the plan, without the user asking for a review or relaying it.
 
-- IE12: Replace the hooks with session discovery, file watching and direct delivery.
-  Treat each Claude Code or Codex session as the unit, keyed by its session ID. Write
-  both client interfaces by hand, with no new libraries.
-  - Identity: a session's launch folder is not its repository. Claude stamps each
-    transcript line with the folder current at that moment, and a session can move
-    between folders. Assign each message and file write to the repository its folder
-    or written path names. Drop the "all repositories under a folder" scope shape.
-  - Discovery: list running Claude sessions from the client's per-process session
-    files (session ID, process, start time, name, busy or idle). These files are not
-    documented. List loaded Codex sessions from the Codex app server
-    (`thread/loaded/list`, `thread/read`: active, idle or not loaded). Codex unloads
-    an idle session about 60 s after its last client leaves. Read past sessions from
-    the transcripts and the Codex session table. Keep interactive sessions only:
-    leave out `codex exec` runs, such as review sessions, subagents and scratch
-    sessions.
-  - Observation: both clients append to their transcripts as each message happens.
-    Watch the files with file-change events instead of polling. Find the user's
-    prompt and the agent's turn end in the transcript lines.
-  - Service start: each session's own recue child starts the service if it is not
-    running. In Claude, that is a plain user-level `recue` MCP server entry; Claude
-    starts it with each session and passes `CLAUDE_CODE_SESSION_ID`. In Codex, it is
-    a `recue` MCP server entry in the Codex configuration. Tested: for a session on
-    the daemon, the daemon starts one child per thread, with no thread ID in its
-    environment, and ends it when the thread unloads, about 60 s after its last
-    client leaves. Neither client reads the child's messages. No login agent and no
-    shared-rule step.
-  - One service only: keep the service's exclusive, non-blocking lock on one fixed file
-    per user, so a second copy exits at once; the kernel frees the lock if the service
-    crashes. Each session's child keeps a connection to the service for the session's
-    life. The service stops after a short grace period with no child connected. It
-    closes its socket before it frees the lock. A child that cannot connect starts the
-    service and retries, which covers a start that races a shutdown. Check that Codex
-    keeps its MCP child running for the whole session.
-  - Removal: drop the hooks, the 1 s handshake, its pause and recovery, the Codex hook
-    trust entries and the process-ancestor liveness check. `recue install` removes its
-    existing hooks.
+- IE12: Finish the session watcher: observation is on or off, with no choice of folders.
+  Treat each Claude Code or Codex session as the unit, keyed by its session ID.
   - Scope: read and keep every interactive session on the Mac, wherever it started
-    or works. No folder limits what recue reads or keeps.
-    The saved `all` choice covers this on upgrade.
-  - Late notes: direct delivery leaves one case. A note that was not pushed waits for the
-    prompt hook. If the next prompt's hook is missed, a later hook delivers the note late.
-    Hook removal ends this case.
-  - Lost notes: the prompt hook marks a note delivered before it starts the service. If
-    that start fails, the hook exits without giving the note. Hook removal ends this too.
-  - Retire the release-notes tool: `rede event`, `rede notes`, the release fact
-    gathering and its call. `recue close` stays, for watcher findings. A release happens
-    in a session, so its evidence is already in trail. A later turn in an affected repository's session
-    finds it like any other evidence. No separate release trigger.
+    or works. No folder limits what recue reads or keeps. Drop the "all repositories
+    under a folder" scope shape and the install choice of folders. The saved `all`
+    choice covers this on upgrade. Settle what a saved folder list becomes, since to
+    widen it silently would read sessions that the user never granted.
+  - Left open when sessions began to start recue without hooks:
+    - A scope file written by hand with no root, plus a changed `RECUE_ROOT`, can give
+      two services. Dropping the choice of folders ends this.
+    - The retired `recue hook` takes 1 s when a client leaves its input open. Remove the
+      command once no settings file calls it.
+    - When Claude Code refuses both the new entry and the older one, neither is left.
+      Install says so, and a rerun adds it.
   - Cost: keep the daily cap at 30 calls. A replay of busier past work suggests about
     90 question turns a day. Raise the cap only if `recue log` shows daily-cap refusals
     in normal use.
@@ -137,8 +84,6 @@ Highest IE number used: 15
     indexes (trail and compass), two triggers (a new or changed plan, and an agent turn
     that ends with a question), shared IDs then similarity, one capped judge call, and
     delivery through each session's inbox.
-  - Settled: the installer adds both MCP entries, each with its client's own command.
-    A Codex child gets no thread ID; the service finds threads through the daemon.
 
 - IE14: Close the follower's open gaps.
   - Repeat judging: the live turn path has no already-offered check, so a later turn
@@ -168,5 +113,5 @@ Highest IE number used: 15
     - The pause test shows only that observation resumes; it cannot inject a
       short-lived store failure.
     - The upgrade test writes the old store with today's code, not a v0.11.0 binary.
-    - No live-path test covers unchanged goals or a missed hook since the legacy
+    - No live-path test covers unchanged goals since the legacy
       cases were removed.

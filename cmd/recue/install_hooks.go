@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,7 @@ import (
 // registrations. It does not interpret operators, expansions or shell wrappers.
 var literalWord = regexp.MustCompile(`^(?:[a-zA-Z0-9/._+=:@,-]+|'[^']*'|\\'|"[^"$\\\x60]*")+`)
 
-// Leave an unrecognized command mentioning recue for the adopter to reconcile.
+// Leave an unrecognized command mentioning recue in place, and report it.
 // Its shell wrapper, matcher and conditions may all be meaningful. Looking for
 // the name independently of its arguments also catches nested shell commands.
 var recueName = regexp.MustCompile(`(^|[^[:alnum:]_])recue($|[^[:alnum:]_])`)
@@ -68,49 +67,41 @@ func ownedHook(command, client string) bool {
 	return len(args) == 3 && (args[0] == "recue" || filepath.IsAbs(args[0]) && filepath.Base(args[0]) == "recue") && args[1] == "hook" && args[2] == client
 }
 
-func registerHooks(path, client, command string) error {
+// removeHooks removes the hooks that install registered for client, up to v0.17.0, from the settings at path. It
+// keeps everything else, and names each recue hook that it keeps because someone changed it.
+func removeHooks(path, client string) (removed bool, err error) {
 	// Update a managed symlink's target; keep the link itself in place.
 	if p, e := filepath.EvalSymlinks(path); e == nil {
 		path = p
-	} else if _, se := os.Lstat(path); se == nil || !errors.Is(e, os.ErrNotExist) {
-		return e
+	} else if _, se := os.Lstat(path); errors.Is(se, os.ErrNotExist) {
+		return false, nil
+	} else {
+		return false, e
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	lock, err := os.Open(dir)
+	lock, err := os.Open(filepath.Dir(path))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer lock.Close()
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
+		return false, err
 	}
-	settings := map[string]any{}
-	mode := os.FileMode(0600)
 	original, err := os.ReadFile(path)
-	if err == nil {
-		st, e := os.Stat(path)
-		if e != nil {
-			return e
-		}
-		mode = st.Mode().Perm()
-		settings, err = readSettings(original)
-		if err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	if err != nil {
+		return false, err
+	}
+	settings, err := readSettings(original)
+	if err != nil {
+		return false, err
 	}
 	hooks, ok := settings["hooks"].(map[string]any)
 	if !ok {
 		if _, exists := settings["hooks"]; exists {
-			return errors.New("hooks must be an object")
+			return false, errors.New("hooks must be an object")
 		}
-		hooks = map[string]any{}
-		settings["hooks"] = hooks
+		return false, nil
 	}
+	var custom []error
 	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"} {
 		matcher := ""
 		if event == "PostToolUse" {
@@ -121,57 +112,67 @@ func registerHooks(path, client, command string) error {
 		}
 		groups, ok := hooks[event].([]any)
 		if _, exists := hooks[event]; !ok && exists {
-			return fmt.Errorf("%s hooks must be an array", event)
+			return false, fmt.Errorf("%s hooks must be an array", event)
 		}
-		kept := []any{}
+		kept, changed := []any{}, false
 		for _, raw := range groups {
 			group, ok := raw.(map[string]any)
 			if !ok {
-				return fmt.Errorf("invalid %s hook group", event)
+				return false, fmt.Errorf("invalid %s hook group", event)
 			}
 			entries, ok := group["hooks"].([]any)
 			if !ok {
-				return fmt.Errorf("invalid %s hooks array", event)
+				return false, fmt.Errorf("invalid %s hooks array", event)
 			}
 			rest := []any{}
-			removed := false
 			for _, x := range entries {
 				item, _ := x.(map[string]any)
 				cmd, _ := item["command"].(string)
-				owned := item["type"] == "command" && ownedHook(cmd, client)
-				if !owned && item["type"] == "command" && recueName.MatchString(shellQuotes.Replace(cmd)) {
-					return fmt.Errorf("ambiguous recue hook under %s; reconcile it before retrying", event)
+				// A group with no matcher covers every tool, which install never asked for after a tool.
+				given := group["matcher"]
+				if given == nil {
+					given = ""
 				}
-				if !owned {
-					rest = append(rest, x)
+				switch {
+				case item["type"] != "command" || !recueName.MatchString(shellQuotes.Replace(cmd)):
+				case !ownedHook(cmd, client), len(item) != 2, len(group) > 2, len(group) == 2 && group["matcher"] == nil, given != matcher:
+					custom = append(custom, fmt.Errorf("a custom recue hook stays under %s; recue no longer uses it", event))
+				default:
 					continue
 				}
-				// Do not replace a conditional or otherwise customized hook with an unconditional one.
-				if len(item) != 2 || len(group) > 2 || (len(group) == 2 && group["matcher"] == nil) || (group["matcher"] != nil && group["matcher"] != matcher) {
-					return fmt.Errorf("custom recue hook under %s; reconcile it before retrying", event)
-				}
-				removed = true
+				rest = append(rest, x)
 			}
-			if !removed {
+			if len(rest) == len(entries) {
 				kept = append(kept, raw)
-			} else if len(rest) > 0 {
+				continue
+			}
+			changed = true
+			if len(rest) > 0 {
 				group["hooks"] = rest
 				kept = append(kept, group)
 			}
 		}
-		group := map[string]any{"hooks": []any{map[string]string{"type": "command", "command": command}}}
-		if matcher != "" {
-			group["matcher"] = matcher
+		if !changed {
+			continue
 		}
-		hooks[event] = append(kept, group)
+		removed = true
+		if hooks[event] = kept; len(kept) == 0 {
+			delete(hooks, event)
+		}
+	}
+	if !removed {
+		return false, errors.Join(custom...)
+	}
+	if len(hooks) == 0 {
+		delete(settings, "hooks")
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
 	data = append(data, '\n')
-	if bytes.Equal(original, data) {
-		return nil
+	if err = replaceFile(path, 0, true, func(w io.Writer) error { _, e := w.Write(data); return e }); err != nil {
+		return false, err
 	}
-	return replaceFile(path, mode, original != nil, func(w io.Writer) error { _, e := w.Write(data); return e })
+	return true, errors.Join(custom...)
 }

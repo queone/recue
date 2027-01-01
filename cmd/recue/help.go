@@ -13,21 +13,23 @@ const helpBody = `Usage
 
 Commands
   install
-    Register watcher hooks and select off, individual folders, or all interactive sessions.
+    Add recue to Claude Code and Codex, so that each new session runs recue mcp.
+    Select off, individual folders, or all interactive sessions.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
     For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
-    Remove only recue hook commands from the user settings named during setup.
+    Remove the hooks that older versions registered, and restart the watch service.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
 
-  hook claude|codex
-    Take a client hook. Only a prompt is used; it can collect a note that was not pushed.
+  mcp
+    Keep the watch service running for as long as a session is open. Each client
+    runs this with every session. It is an MCP server that offers no tools.
 
   watch-service
     Follow each running session's transcript, and push each ready note into its
-    session. A prompt hook starts this service.
+    session. recue mcp starts this service.
 
   missed PLAN SOURCE EVIDENCE
     Record a connection that the watcher missed for a plan in scope.

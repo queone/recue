@@ -4,16 +4,21 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/queone/recue/internal/agent"
+	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/state"
 	"github.com/queone/recue/internal/watch"
 )
@@ -215,6 +220,182 @@ func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool,
 	return root, len(scope.Sources) > 0, err
 }
 
+// mcpEntry is the entry in a client's settings that makes the client run recue mcp with each session.
+type mcpEntry struct {
+	Type, Command string
+	Args          []string
+	Env           map[string]string
+}
+
+var mcpArgs = []string{"mcp"}
+
+// runClient runs one of a client's own commands and gives its output.
+func runClient(env []string, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	var errs bytes.Buffer
+	cmd.Stderr = &errs
+	out, err := cmd.Output()
+	if err != nil {
+		err = fmt.Errorf("%s %s failed: %w: %s", name, strings.Join(args[:min(2, len(args))], " "), err, strings.TrimSpace(errs.String()))
+	}
+	return out, err
+}
+
+// register makes want the client's user-level entry named recue. It replaces an older one of recue's own, and
+// leaves any other. Each client writes its own file, so both are changed through the client's command.
+func register(client string, env []string, have *mcpEntry, want mcpEntry) error {
+	add := func(e mcpEntry) error {
+		args, flag := []string{"mcp", "add"}, "--env"
+		if client == "claude" {
+			args, flag = append(args, "-s", "user"), "-e"
+		}
+		for _, k := range slices.Sorted(maps.Keys(e.Env)) {
+			args = append(args, flag, k+"="+e.Env[k])
+		}
+		_, err := runClient(env, client, append(append(args, "--", programName, e.Command), e.Args...)...)
+		return err
+	}
+	if have == nil {
+		return add(want)
+	}
+	// Every entry of recue's own names its state folder.
+	if have.Type != want.Type || filepath.Base(have.Command) != programName || !slices.Equal(have.Args, mcpArgs) || have.Env["RECUE_STATE"] == "" {
+		return errors.New("another MCP server is named recue; rename or remove it")
+	}
+	if have.Command == want.Command && maps.Equal(have.Env, want.Env) {
+		return nil
+	}
+	// codex mcp add replaces an entry. claude mcp add refuses one that exists.
+	if client != "claude" {
+		return add(want)
+	}
+	if _, err := runClient(env, client, "mcp", "remove", "-s", "user", programName); err != nil {
+		return err
+	}
+	err := add(want)
+	if err != nil {
+		if e := add(*have); e != nil {
+			err = fmt.Errorf("%w; the older entry is gone too: %w", err, e)
+		}
+	}
+	return err
+}
+
+// claudeEntry gives Claude Code's saved entry named recue, or nil, and the environment for its command. Claude
+// keeps user entries in its configuration folder when CLAUDE_CONFIG_DIR is set, even to the default folder, and in
+// the home folder otherwise. shell is the variable as the user's shell has it, and saved the folder install uses.
+func claudeEntry(home, shell, saved string) (*mcpEntry, []string, error) {
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") })
+	dir := shell
+	if dir == "" && saved != filepath.Join(home, ".claude") {
+		dir = saved
+	}
+	file := filepath.Join(home, ".claude.json")
+	if dir != "" {
+		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
+		file = filepath.Join(dir, ".claude.json")
+	}
+	b, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, env, nil
+	}
+	var conf struct {
+		Servers map[string]*mcpEntry `json:"mcpServers"`
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &conf)
+	}
+	if err != nil {
+		return nil, env, fmt.Errorf("read %s: %w", file, err)
+	}
+	e := conf.Servers[programName]
+	if e != nil && e.Type == "" {
+		e.Type = "stdio"
+	}
+	return e, env, nil
+}
+
+// codexEntry gives Codex's saved entry named recue, or nil, and the environment for its command.
+func codexEntry(saved string) (*mcpEntry, []string, error) {
+	env := append(os.Environ(), "CODEX_HOME="+saved)
+	out, err := runClient(env, "codex", "mcp", "list", "--json")
+	if err != nil {
+		return nil, env, err
+	}
+	var servers []struct {
+		Name      string
+		Transport mcpEntry
+	}
+	if err = json.Unmarshal(out, &servers); err != nil {
+		return nil, env, fmt.Errorf("read the output of codex mcp list: %w", err)
+	}
+	for _, s := range servers {
+		if s.Name == programName {
+			return &s.Transport, env, nil
+		}
+	}
+	return nil, env, nil
+}
+
+// stopStarted stops the service behind socket. One that is still starting cannot be identified yet, so it gets time.
+func stopStarted(socket string) error {
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+		if err := stopService(socket); err == nil || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+// stopMoved stops the service of individual folders under before, when this install chose another root. Each root
+// has a lock of its own, so the old service must be gone before a session can start the new one.
+func stopMoved(before setup) error {
+	p, err := liveSetup()
+	if err != nil {
+		return err
+	}
+	if older := serviceSocket(filepath.Join(before.state, "watch", notes.RootKey(before.root))); older != p.socket {
+		return stopStarted(older)
+	}
+	return nil
+}
+
+// restartService replaces the running service, which can be an older one, with binary's. answers is false when the
+// new one runs but does not answer yet: a first read of the transcripts can take long.
+func restartService(binary string) (answers bool, err error) {
+	p, err := liveSetup()
+	if err != nil {
+		return false, err
+	}
+	if err = stopStarted(p.socket); err != nil {
+		return false, err
+	}
+	ended, err := startService(binary)
+	if err != nil {
+		return false, err
+	}
+	for end := time.Now().Add(lastWait); time.Now().Before(end); {
+		if con, e := dialService(p.socket); e == nil {
+			return true, con.Close()
+		}
+		select {
+		case err = <-ended:
+			// One that ends well has left the lock to a service that a session started.
+			if err != nil {
+				return false, fmt.Errorf("it ended at once (%w); run recue watch-service to see why", err)
+			}
+			ended = nil
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if ended == nil {
+		return false, errors.New("it does not answer; run recue install again")
+	}
+	return false, nil
+}
+
 func install(in io.Reader, out io.Writer) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -226,6 +407,7 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	shellClaude := os.Getenv("CLAUDE_CONFIG_DIR")
 	for _, key := range []string{"RECUE_ROOT", "RECUE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 		if os.Getenv(key) == "" && prior[key] != "" {
 			if e := os.Setenv(key, prior[key]); e != nil {
@@ -246,6 +428,7 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "Installed", binary)
+	before, beforeErr := watchSetup()
 	reader := bufio.NewReader(in)
 	root, enabled, err := installScope(reader, out, home, stateDir)
 	if err != nil {
@@ -275,22 +458,53 @@ func install(in io.Reader, out io.Writer) error {
 	if err = replaceFile(profile, 0600, false, func(w io.Writer) error { return json.NewEncoder(w).Encode(saved) }); err != nil {
 		return err
 	}
-	var words []string
-	for _, arg := range append(settings, binary) {
-		words = append(words, agent.ShellQuote(arg))
-	}
-	prefix := "env " + strings.Join(words, " ")
 	errs := []error{setupErr}
-	for _, client := range []struct{ name, path string }{{"claude", filepath.Join(claude, "settings.json")}, {"codex", filepath.Join(codex, "hooks.json")}} {
+	if enabled {
+		// The service reads the same folders as the entries name.
+		if err = os.Setenv("RECUE_ROOT", root); err != nil {
+			return err
+		}
+		if beforeErr == nil {
+			if err = stopMoved(before); err != nil {
+				return fmt.Errorf("the watch service: %w", err)
+			}
+		}
+	}
+	want := mcpEntry{Type: "stdio", Command: binary, Args: mcpArgs, Env: saved}
+	for _, client := range []struct{ name, hooks string }{{"claude", filepath.Join(claude, "settings.json")}, {"codex", filepath.Join(codex, "hooks.json")}} {
 		if _, e := exec.LookPath(client.name); e != nil {
 			fmt.Fprintln(out, client.name, "was not found on PATH")
 			continue
 		}
-		if e := registerHooks(client.path, client.name, prefix+" hook "+client.name); e != nil {
-			errs = append(errs, fmt.Errorf("%s: %w; check %s and rerun recue install", client.name, e, client.path))
+		entry := func() (*mcpEntry, []string, error) { return codexEntry(codex) }
+		if client.name == "claude" {
+			entry = func() (*mcpEntry, []string, error) { return claudeEntry(home, shellClaude, claude) }
+		}
+		have, clientEnv, e := entry()
+		if e == nil {
+			e = register(client.name, clientEnv, have, want)
+		}
+		if e != nil {
+			errs = append(errs, fmt.Errorf("%s: %w; then rerun recue install", client.name, e))
 			continue
 		}
-		fmt.Fprintln(out, client.name, "hooks registered in", client.path)
+		fmt.Fprintln(out, client.name, "runs recue with each new session")
+		removed, e := removeHooks(client.hooks, client.name)
+		if removed {
+			fmt.Fprintln(out, client.name, "hooks of recue removed from", client.hooks)
+		}
+		if e != nil {
+			errs = append(errs, fmt.Errorf("%s: %w; check %s", client.name, e, client.hooks))
+		}
+	}
+	if enabled {
+		if answers, e := restartService(binary); e != nil {
+			errs = append(errs, fmt.Errorf("the watch service: %w", e))
+		} else if answers {
+			fmt.Fprintln(out, "Started the watch service.")
+		} else {
+			fmt.Fprintln(out, "Started the watch service. It does not answer yet; the first read of your transcripts can take long.")
+		}
 	}
 	if !local.supported || local.Dimensions == 0 || setupErr != nil {
 		fmt.Fprintln(out, "Local model unavailable. Run recue doc for details.")
@@ -300,7 +514,6 @@ func install(in io.Reader, out io.Writer) error {
 	if !enabled {
 		fmt.Fprintln(out, "Observation is off. Run recue install to select sources.")
 	}
-	fmt.Fprintln(out, "Restart each client and review its hook trust settings. Open the watcher with:\n"+prefix+" watch")
 	return errors.Join(errs...)
 }
 

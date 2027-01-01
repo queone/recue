@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,18 +17,17 @@ import (
 	"github.com/queone/recue/internal/watch"
 )
 
-// Only one small file per recipient is on the prompt path. Work on the vector
-// index, including its process lock, is independent of this receipt.
+// A receipt is one small file per recipient, apart from the store and its lock.
 //
 // A note's receipt goes from pending to ready, then to a settled status. The service holds it at sending
-// while it pushes the note, so the prompt hook cannot give the note a second time. The finding in the store
-// has the same status and decides after a crash.
+// while it pushes the note, so no other push can send it. The finding in the store has the same status and
+// decides after a crash. Releases up to v0.17.0 also saved what their prompt hook saw, which is not read.
 type turnReceipt struct {
-	Repo, Client, Session, Key, Status, PromptTurn, Notice string
-	Stop, Prompt, Ready                                    time.Time
-	Note                                                   string
-	Sources                                                []string
-	Event                                                  *watch.Signal `json:",omitempty"` // the turn end, until it is judged
+	Repo, Client, Session, Key, Status, Notice string
+	Stop                                       time.Time
+	Note                                       string
+	Sources                                    []string
+	Event                                      *watch.Signal `json:",omitempty"` // the turn end, until it is judged
 }
 
 func privateJSON(path string, v any) error {
@@ -97,48 +97,6 @@ func turnKey(sig watch.Signal) string {
 	return sig.At.Format(time.RFC3339Nano)
 }
 
-// recordHook takes a prompt hook's payload. It collects the session's ready note and records only what became
-// of that note: the follower, not the hook, records the prompt.
-func (p pilot) recordHook(sig watch.Signal, scope watch.Scope) (string, error) {
-	repo := scope.RepoOf(p.root, sig.Hook.Cwd)
-	if sig.Hook.Event != "UserPromptSubmit" || !scope.Allows(repo) {
-		return "", nil
-	}
-	return p.acceptTurn(sig, scope, repo)
-}
-
-func (p pilot) acceptTurn(sig watch.Signal, scope watch.Scope, repo string) (string, error) {
-	var context string
-	err := p.receipt(sig.Client, sig.Hook.ID, func(r *turnReceipt) error {
-		if sig.Hook.Event != "UserPromptSubmit" || !sig.At.After(r.Prompt) || sig.Hook.Turn != "" && (sig.Hook.Turn == r.PromptTurn || sig.Hook.Turn == r.Key) {
-			return errUnchanged
-		}
-		if r.Session == "" {
-			r.Client, r.Session, r.Repo = sig.Client, sig.Hook.ID, repo
-		}
-		r.PromptTurn = sig.Hook.Turn
-		r.Prompt = sig.At
-		if r.Status != "ready" || !sig.At.After(r.Stop) {
-			return nil
-		}
-		if r.Ready.After(sig.At) {
-			r.Status = "late"
-		} else if p.noteAllowed(*r, scope, sig.At) {
-			context = r.Note
-			r.Status = "delivered"
-		} else {
-			r.Status = "closed"
-		}
-		sig.Notice, sig.Outcome = r.Notice, r.Status
-		r.Note = ""
-		sig.Hook.Event = promptOutcome
-		return p.enqueue(sig)
-	})
-	if errors.Is(err, errUnchanged) {
-		err = nil
-	}
-	return context, err
-}
 func allowedSources(scope watch.Scope, sources []string) bool {
 	for _, s := range sources {
 		if !scope.Allows(s) {
@@ -184,25 +142,22 @@ func ignoreUnchanged(err error) error {
 }
 
 // stageNote keeps a note in its turn's pending receipt, so a crash after the finding is saved can still make
-// the note ready. It gives the status the finding starts with: late when the user or a newer turn came first.
+// the note ready. It gives the status the finding starts with: late when a newer turn came first.
 func (p pilot) stageNote(sig watch.Signal, notice, note string, sources []string) (string, error) {
 	status := noteLate
 	err := p.receipt(sig.Client, sig.Hook.ID, func(r *turnReceipt) error {
 		if r.Key != turnKey(sig) || r.Status != "pending" {
 			return errUnchanged
 		}
-		r.Notice, r.Sources = notice, sources
-		if !r.Prompt.After(r.Stop) {
-			status, r.Note = "ready", note
-		}
+		r.Notice, r.Note, r.Sources = notice, note, sources
+		status = "ready"
 		return nil
 	})
 	return status, ignoreUnchanged(err)
 }
 
 // settleReceipt gives the receipt that still holds notice a new status, and returns the status it then has:
-// "" when a newer turn has replaced it. A settled receipt never changes, and a note cannot become ready
-// after a prompt.
+// "" when a newer turn has replaced it. A settled receipt never changes.
 func (p pilot) settleReceipt(client, id, notice, status string) (string, error) {
 	got := ""
 	err := p.receipt(client, id, func(r *turnReceipt) error {
@@ -211,14 +166,6 @@ func (p pilot) settleReceipt(client, id, notice, status string) (string, error) 
 		}
 		if got = r.Status; settled(got) || got == status {
 			return errUnchanged
-		}
-		if status == "ready" {
-			if r.Status == "pending" {
-				r.Ready = time.Now()
-			}
-			if r.Prompt.After(r.Stop) {
-				status = noteLate
-			}
 		}
 		if r.Status = status; settled(status) {
 			r.Note = ""
@@ -280,7 +227,7 @@ func (p pilot) settle(client, id, notice, status string) error {
 }
 
 // pushNote pushes the session's ready note into the session. A note that cannot be pushed now stays ready for
-// the prompt hook. No lock is held during the send. Only a failure of recue's own store is an error.
+// the next try. No lock is held during the send. Only a failure of recue's own store is an error.
 func (r *runner) pushNote(client, id string) error {
 	rec, err := readReceipt(r.receiptPath(client, id))
 	if errors.Is(err, os.ErrNotExist) {
@@ -293,7 +240,10 @@ func (r *runner) pushNote(client, id string) error {
 	name := fmt.Sprintf("push %s session %s turn %q", client, id, rec.Key)
 	late, _, why := r.pushable(rec)
 	if why != nil {
-		log.add("%s: left for the prompt hook: %v", name, why)
+		// A waiting note is tried often, so the log names each reason once.
+		if old, logged := r.waits.Swap(rec.Notice, why.Error()); !logged || old != why.Error() {
+			log.add("%s: waits for the next try: %v", name, why)
+		}
 		return nil
 	}
 	claimed := false
@@ -317,11 +267,11 @@ func (r *runner) pushNote(client, id string) error {
 	if err != nil {
 		// Nothing was sent, but the store may hold the claim. The receipt stays claimed unless the finding is
 		// surely ready again; then the next start settles both. A store that takes the note back works again, so
-		// that is no failure, which would pause the store and keep the note from the hook.
+		// that is no failure, which would pause the store and keep the note back.
 		if e := r.settle(client, id, rec.Notice, "ready"); e != nil {
 			return errors.Join(err, e)
 		}
-		log.add("%s: left for the prompt hook: %v", name, err)
+		log.add("%s: waits for the next try: %v", name, err)
 		return nil
 	}
 	if got != "sending" {
@@ -331,12 +281,11 @@ func (r *runner) pushNote(client, id string) error {
 		_, err = r.settleReceipt(client, id, rec.Notice, got)
 		return err
 	}
-	// The claim can wait for the store, and the user, the scope or a pause can change meanwhile. A prompt hook
-	// can tell of a prompt that the transcript does not show yet.
+	// The claim can wait for the store, and the user, the scope or a pause can change meanwhile.
 	late, send, why := r.pushable(rec)
 	if now, err := readReceipt(r.receiptPath(client, id)); err != nil {
 		why = errors.Join(why, err)
-	} else if now.Notice != rec.Notice || now.Prompt.After(now.Stop) {
+	} else if now.Notice != rec.Notice {
 		late, why = true, nil
 	}
 	if why != nil || late {
@@ -353,7 +302,7 @@ func (r *runner) pushNote(client, id string) error {
 }
 
 // pushable checks a ready note just before its push. late means that the user has typed since the turn ended.
-// why says what keeps the note for the prompt hook.
+// why says what keeps the note waiting.
 func (p pilot) pushable(rec turnReceipt) (late bool, send func() (push.Result, error), why error) {
 	scope, err := p.scope()
 	if err != nil {
@@ -431,8 +380,8 @@ func (p pilot) eachReceipt(use func(turnReceipt) error) (all bool, err error) {
 
 // recoverNotes finishes what a stopped service left between a finding and its receipt. found gives each saved
 // finding's status, read when no send can be running. The finding decides, except that a late receipt makes a
-// ready finding late. Any other settled receipt with a ready finding is the prompt hook's, whose queued event
-// settles the finding.
+// ready finding late. Any other settled receipt with a ready finding is from a prompt hook, up to v0.17.0, whose
+// queued event settles the finding.
 func (p pilot) recoverNotes(found map[string]string) error {
 	_, err := p.eachReceipt(func(rec turnReceipt) error {
 		status, saved := found[rec.Notice]
@@ -478,25 +427,40 @@ func (r *runner) pushReady() error {
 			return err
 		}
 	}
-	for _, rec := range ready {
-		if err = r.pushNote(rec.Client, rec.Session); err != nil {
-			return err
-		}
+	return r.pushEach(ready)
+}
+
+// pushEach pushes notes side by side, so a client that stalls holds up no other note.
+func (r *runner) pushEach(ready []turnReceipt) error {
+	errs := make([]error, len(ready))
+	var all sync.WaitGroup
+	for i, rec := range ready {
+		all.Go(func() { errs[i] = r.pushNote(rec.Client, rec.Session) })
 	}
-	return nil
+	all.Wait()
+	return errors.Join(errs...)
+}
+
+// retryNotes tries again to push each note that still waits. It reads the store only for a note that it can push
+// or that is late.
+func (r *runner) retryNotes() error {
+	var ready []turnReceipt
+	if _, err := r.eachReceipt(func(rec turnReceipt) error {
+		if rec.Status == "ready" {
+			ready = append(ready, rec)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return r.pushEach(ready)
 }
 
 // dropUnheld makes each finding late that d, an earlier read, shows as ready and that no receipt held since. A
-// push that claimed the note after that read gives its finding its own result, and so does a prompt hook that
-// gave the note before a newer turn took the receipt: its event is queued until the finding has the result.
+// push that claimed the note after that read gives its finding its own result.
 func (p pilot) dropUnheld(d watch.LiveData, held map[string]bool) error {
 	for id, n := range d.Notices {
 		if n.TurnStatus != "ready" || held[id] {
-			continue
-		}
-		if queued, err := p.outcomeQueued(id); err != nil {
-			return err
-		} else if queued {
 			continue
 		}
 		if err := ignoreUnchanged(p.disk.Update(func(d *watch.LiveData) error {
@@ -513,32 +477,7 @@ func (p pilot) dropUnheld(d watch.LiveData, held map[string]bool) error {
 	return nil
 }
 
-// outcomeQueued reports whether a prompt hook's result for notice still waits in the event queue.
-func (p pilot) outcomeQueued(notice string) (bool, error) {
-	files, err := filepath.Glob(filepath.Join(p.disk.Dir, "events", "*.json"))
-	if err != nil {
-		return false, err
-	}
-	for _, file := range files {
-		b, err := os.ReadFile(file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue // recorded meanwhile
-		}
-		if err != nil {
-			return false, err
-		}
-		var sig watch.Signal
-		if err = json.Unmarshal(b, &sig); err != nil {
-			return false, err
-		}
-		if sig.Hook.Event == promptOutcome && sig.Notice == notice {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// Expire a revoked or aged receipt under the same lock as prompt collection.
+// Expire a revoked or aged receipt under the same lock as every other change to it.
 func (p pilot) expireTurns(scope watch.Scope, now time.Time) error {
 	files, err := filepath.Glob(filepath.Join(p.inboxDir(), "*.json"))
 	if err != nil {
@@ -558,7 +497,7 @@ func (p pilot) expireTurns(scope watch.Scope, now time.Time) error {
 		}
 		valid := func(r *turnReceipt) bool {
 			return scope.Allows(r.Repo) && allowedSources(scope, r.Sources) &&
-				(r.Stop.After(now.Add(-watch.Retention)) || r.Stop.IsZero() && r.Prompt.After(now.Add(-watch.Retention)))
+				r.Stop.After(now.Add(-watch.Retention))
 		}
 		if valid(&r) {
 			continue
@@ -605,12 +544,6 @@ func (p pilot) listTurns(w io.Writer) error {
 		fmt.Fprintf(w, "%s session %s turn %s %s\n", rec.Repo, rec.Session, rec.Key, rec.Status)
 	}
 	return nil
-}
-func hookContext(w io.Writer, context string) error {
-	if context == "" {
-		return nil
-	}
-	return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": context}})
 }
 func (p pilot) enqueue(sig watch.Signal) error {
 	path := filepath.Join(p.disk.Dir, "events", fmt.Sprintf("%020d-%s.json", sig.At.UnixNano(), notes.RootKey(sig.Client+sig.Hook.ID+sig.Hook.Event)))

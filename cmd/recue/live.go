@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -51,148 +50,55 @@ func (p pilot) scope() (watch.Scope, error) {
 	return scope, err
 }
 
-// promptOutcome is the event a prompt hook queues to record what became of a ready note.
+// promptOutcome is the event that a prompt hook queued, up to v0.17.0, to record what became of a ready note.
 const promptOutcome = "PromptOutcome"
 
-// hook takes a client's hook payload. Only the prompt hook is used: it decides by its own current folder,
-// collects a ready note and starts a stopped service. The service follows each transcript itself.
-func (p pilot) hook(client string, reader io.Reader, output ...io.Writer) error {
-	arrived := time.Now()
-	if client != "claude" && client != "codex" {
-		return usageError{"usage: recue hook claude|codex"}
-	}
-	scope, e := p.scope()
-	if errors.Is(e, watch.ErrNoScope) || (e == nil && scope.AllRoot == "" && len(scope.Sources) == 0) {
-		return nil
-	}
-	if e != nil {
-		return e
-	}
-	var h watch.Hook
-	if e = json.NewDecoder(io.LimitReader(reader, 8<<20)).Decode(&h); e != nil {
-		return e
-	}
-	repo := scope.RepoOf(p.root, h.Cwd)
-	if h.Event != "UserPromptSubmit" || !scope.Allows(repo) || h.ID == "" || h.Nested || h.Remote {
-		return nil
-	}
-	sig := watch.Signal{Hook: h, Writer: repo, Client: client, At: arrived}
-	if err := privateEndpoint(p.socket); err != nil {
-		return err
-	}
-	context, err := p.recordHook(sig, scope)
-	if err != nil {
-		return err
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
+// graceTime is how long the service stays with no recue mcp program connected, no followed session running and no
+// job, so a session that opens soon finds it.
+const graceTime = 30 * time.Second
+
+// greeting is the byte with which the service takes a connection. A connection that closes without it reached a
+// service that was stopping.
+const greeting byte = 1
+
+// observes reports whether the saved scope lets the service watch anything.
+func (p pilot) observes() bool {
+	scope, err := p.scope()
+	return err == nil && watches(scope)
+}
+
+func watches(s watch.Scope) bool { return s.AllRoot != "" || len(s.Sources) > 0 }
+
+// startService starts exe's watch service as a process of its own, in no terminal and no session of the caller. A
+// second service exits at once. ended gives the process's result, if the caller lives that long.
+func startService(exe string) (ended <-chan error, err error) {
 	cmd := exec.Command(exe, "watch-service")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = cmd.Start(); err != nil {
-		return err
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
-	if err = cmd.Process.Release(); err != nil {
-		return err
-	}
-	if len(output) > 0 {
-		return hookContext(output[0], context)
-	}
-	return nil
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	return done, nil
 }
 
-// send delivers sig by until, starting the service with launch when it does not answer.
-// The service greets only after accept. A listener that is shutting down may still
-// accept a kernel-level connect; it cannot acknowledge an event it never read.
-func (p pilot) send(sig watch.Signal, repo string, until time.Time, launch func() error) error {
-	var lastErr error
-	var launched time.Time
-	for time.Now().Before(until) {
-		e := deliver(p.socket, sig, until)
-		if e == nil {
-			return nil
-		}
-		if errors.Is(e, errRefused) || errors.Is(e, errRefusedUnpaused) {
-			err := fmt.Errorf("the watcher could not record %s; see recue log", sig.Hook.Event)
-			// The service says whether its own pause persisted. Only when it did not does
-			// the hook pause, so the service's reason is never replaced.
-			if errors.Is(e, errRefusedUnpaused) {
-				if pe := p.disk.Pause(repo, err); pe != nil {
-					return fmt.Errorf("%w, and could not pause observation: %v", err, pe)
-				}
-			}
-			return err
-		}
-		lastErr = e
-		if sig.Hook.Event == "SessionEnd" {
-			return nil
-		}
-		if time.Since(launched) > 250*time.Millisecond {
-			if e = launch(); e != nil {
-				return e
-			}
-			launched = time.Now()
-		}
-		time.Sleep(15 * time.Millisecond)
+// retiredHook is what recue hook does for a session or settings file that still calls it: it starts the service
+// and nothing else. It gives no error, because a prompt hook that fails can block the user's prompt.
+func retiredHook(in io.Reader) {
+	// The payload is read only so that the caller can write all of it, and a caller can leave its end open.
+	read := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, in); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
 	}
-	err := fmt.Errorf("watcher did not acknowledge %s within 1s: %v", sig.Hook.Event, lastErr)
-	_ = p.disk.Pause(repo, err)
-	return err
-}
-
-// errRefused is the service's answer when it could not record the event and paused.
-// errRefusedUnpaused is the same answer when its pause failed too.
-var (
-	errRefused         = errors.New("the watcher refused the event")
-	errRefusedUnpaused = errors.New("the watcher refused the event and could not pause")
-)
-
-// The service's reply bytes.
-const (
-	replyRecorded        byte = 1
-	replyRefused         byte = 0
-	replyRefusedUnpaused byte = 2
-)
-
-// deliver makes one attempt to hand sig to the service. Its error names the step that
-// failed, so a warning tells whether the service received the event.
-func deliver(socket string, sig watch.Signal, until time.Time) error {
-	con, e := net.DialTimeout("unix", socket, 60*time.Millisecond)
-	if e != nil {
-		return fmt.Errorf("could not connect: %v", e)
+	p, err := liveSetup()
+	if err != nil || !p.observes() {
+		return
 	}
-	defer con.Close()
-	con.SetDeadline(until)
-	byteOne := func() error {
-		var ready [1]byte
-		if _, e := io.ReadFull(con, ready[:]); e != nil {
-			return e
-		}
-		if ready[0] != 1 {
-			return fmt.Errorf("unexpected byte %d", ready[0])
-		}
-		return nil
+	if exe, err := os.Executable(); err == nil {
+		_, _ = startService(exe)
 	}
-	if e = byteOne(); e != nil {
-		return fmt.Errorf("no greeting, so the event was not sent: %v", e)
-	}
-	if e = json.NewEncoder(con).Encode(sig); e != nil {
-		return fmt.Errorf("sending the event failed: %v", e)
-	}
-	var answer [1]byte
-	if _, e = io.ReadFull(con, answer[:]); e != nil {
-		return fmt.Errorf("the event was sent but no reply came: %v", e)
-	}
-	switch answer[0] {
-	case replyRecorded:
-		return nil
-	case replyRefused:
-		return errRefused
-	case replyRefusedUnpaused:
-		return errRefusedUnpaused
-	}
-	return fmt.Errorf("the event was sent but the reply was byte %d", answer[0])
 }
 
 func privateEndpoint(socket string) error {
@@ -220,12 +126,11 @@ func privateEndpoint(socket string) error {
 	return nil
 }
 
-// slowStep is the shortest store transaction outside a hook reply that the timing log keeps.
+// slowStep is the shortest store transaction of the service's own that the timing log keeps.
 const slowStep = 100 * time.Millisecond
 
-// timingLog keeps the timing of each hook reply and slow store transaction in the store's
-// folder, so a hook warning can be matched to the step that delayed it. Two files of at
-// most timingLimit bytes each hold the latest lines.
+// timingLog keeps the timing of each followed event and slow store transaction, and each push,
+// in the store's folder. Two files of at most timingLimit bytes each hold the latest lines.
 type timingLog struct {
 	path string
 }
@@ -254,10 +159,27 @@ type runner struct {
 	pilot
 	lock sync.Mutex
 	jobs atomic.Int32
+	// conns counts the connected recue mcp programs.
+	conns atomic.Int32
+	// waits holds the reason last logged for each note that waits, by its finding's ID.
+	waits sync.Map
+}
+
+// hold keeps a recue mcp program's connection until either side closes it.
+func (r *runner) hold(con net.Conn, log timingLog) {
+	log.add("recue mcp connected: %d", r.conns.Add(1))
+	go func() {
+		defer func() { log.add("recue mcp left: %d", r.conns.Add(-1)) }()
+		defer con.Close()
+		con.SetWriteDeadline(time.Now().Add(time.Second))
+		if _, err := con.Write([]byte{greeting}); err == nil {
+			_, _ = io.Copy(io.Discard, con)
+		}
+	}()
 }
 
 func (p pilot) serve() error {
-	if s, e := p.scope(); e != nil || s.AllRoot == "" && len(s.Sources) == 0 {
+	if s, e := p.scope(); e != nil || !watches(s) {
 		return e
 	}
 	if e := os.MkdirAll(p.disk.Dir, 0700); e != nil {
@@ -339,26 +261,34 @@ func (p pilot) serve() error {
 		return e
 	}
 	defer listener.Close()
-	started := time.Now()
-	last := time.Now()
+	grace := graceTime
+	// Tests use a shorter time.
+	if v, err := time.ParseDuration(os.Getenv("RECUE_GRACE")); err == nil && v > 0 {
+		grace = v
+	}
+	busy := time.Now()
 	var lastCheck time.Time
 	lastExpiry := time.Time{}
 	scopeKey := ""
 	lastGeneration := ""
 	var observedClients map[string]watch.Client
-	pushed := false
+	// The first push follows the first drain, which records what an older prompt hook did, so what is still ready
+	// can be pushed. Each later one tries what still waits, on a clock that no other work moves.
+	var lastPush time.Time
+	var pushing atomic.Bool
+	push := r.pushReady
 	for {
 		if err := r.drain(); err != nil {
 			return err
 		}
-		if !pushed {
-			// The drain has recorded what the prompt hooks did, so what is still ready can be pushed.
-			pushed = true
-			r.jobs.Add(1)
+		if time.Since(lastPush) >= follow.rescan && pushing.CompareAndSwap(false, true) {
+			lastPush = time.Now()
+			now := push
+			push = r.retryNotes
 			go func() {
-				defer r.jobs.Add(-1)
-				if err := r.pushReady(); err != nil {
-					log.add("push at start: %v", err)
+				defer pushing.Store(false)
+				if err := now(); err != nil {
+					log.add("push: %v", err)
 				}
 			}()
 		}
@@ -370,41 +300,7 @@ func (p pilot) serve() error {
 		listener.SetDeadline(time.Now().Add(100 * time.Millisecond))
 		con, e := listener.Accept()
 		if e == nil {
-			accepted := time.Now()
-			con.SetDeadline(accepted.Add(time.Second))
-			_, _ = con.Write([]byte{1})
-			var sig watch.Signal
-			e = json.NewDecoder(io.LimitReader(con, 8<<20)).Decode(&sig)
-			if e == nil && sig.Hook.Event != promptOutcome {
-				// The follower reads each event from the transcript; a hook payload changes nothing.
-				_, _ = con.Write([]byte{replyRecorded})
-				log.add("%s %s session %s turn %q: ignored, read from the transcript", sig.Hook.Event, sig.Client, sig.Hook.ID, sig.Hook.Turn)
-			} else if e == nil {
-				line := []string{fmt.Sprintf("%s %s session %s turn %q: read %s", sig.Hook.Event, sig.Client, sig.Hook.ID, sig.Hook.Turn, since(accepted))}
-				err := r.observe(sig, func(step string) watch.LiveStore {
-					d := p.disk
-					d.Trace = func(t watch.Timing) { line = append(line, fmt.Sprintf("%s %s", step, t)) }
-					return d
-				})
-				answer, reply := replyRecorded, "replied"
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					line = append(line, "error "+err.Error())
-					answer, reply = replyRefused, "refused"
-					if pe := p.disk.Pause(watch.RepoOf(p.root, sig.Hook.Cwd), err); pe != nil {
-						line = append(line, "pause failed "+pe.Error())
-						answer = replyRefusedUnpaused
-					}
-				}
-				last = time.Now()
-				if _, we := con.Write([]byte{answer}); we != nil {
-					reply += ", reply failed: " + we.Error()
-				}
-				log.add("%s; %s after %s, %s since the hook built the event", strings.Join(line, "; "), reply, since(accepted), since(sig.At))
-			} else {
-				log.add("no event read after %s: %v", since(accepted), e)
-			}
-			con.Close()
+			r.hold(con, log)
 		} else if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
 			return e
 		}
@@ -425,7 +321,7 @@ func (p pilot) serve() error {
 				}
 				scopeKey = "invalid"
 			}
-			if r.jobs.Load() == 0 {
+			if r.jobs.Load() == 0 && !pushing.Load() {
 				return nil
 			}
 			continue
@@ -466,7 +362,11 @@ func (p pilot) serve() error {
 			}
 			scopeKey = key
 		}
-		if !follow.cutoff.IsZero() && !follow.relevant(&r, scope) && time.Since(last) > 2*time.Second && time.Since(started) > 5*time.Second && r.jobs.Load() == 0 {
+		if r.jobs.Load() > 0 {
+			busy = time.Now()
+		} else if watches(scope) && (r.conns.Load() > 0 || follow.relevant(&r, scope)) {
+			busy = time.Now()
+		} else if !pushing.Load() && (!watches(scope) || time.Since(busy) >= grace) {
 			break
 		}
 	}
@@ -649,28 +549,15 @@ func printRunningSessions(w io.Writer, claude, codex string) {
 
 func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 	p, e := liveSetup()
-	if e != nil && cmd == "hook" && len(pos) == 1 && (pos[0] == "claude" || pos[0] == "codex") {
-		if store, se := store(false); se == nil {
-			scope, se := watch.LoadScope(store.Dir, "")
-			if errors.Is(se, watch.ErrNoScope) || (se == nil && scope.AllRoot == "" && len(scope.Sources) == 0) {
-				return nil
-			}
-		}
-	}
 	if e != nil {
 		return e
 	}
-	if cmd != "hook" && cmd != "watch-service" {
+	if cmd != "watch-service" {
 		if e = p.reconcile(); e != nil {
 			return e
 		}
 	}
 	switch cmd {
-	case "hook":
-		if e = want(cmd, pos, 1, "claude|codex"); e != nil {
-			return e
-		}
-		return p.hook(pos[0], os.Stdin, stdout)
 	case "watch-service":
 		if e = want(cmd, pos, 0, ""); e != nil {
 			return e

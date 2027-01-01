@@ -75,7 +75,7 @@ func activePilot(ws setup) (pilot, error) {
 		return p, err
 	}
 	p := pilotFor(scope.AllRoot, socket)
-	if err = stopLegacy(serviceSocket(p.disk.Dir)); err != nil {
+	if err = stopService(serviceSocket(p.disk.Dir)); err != nil {
 		return pilot{}, err
 	}
 	if err = p.upgradeHooks(scope.AllRoot); err != nil {
@@ -88,7 +88,9 @@ func activePilot(ws setup) (pilot, error) {
 	return p, err
 }
 
-func stopLegacy(socket string) error {
+// stopService stops the service behind socket, once it is sure which process that is. A service that is not
+// running is no error.
+func stopService(socket string) error {
 	path := filepath.Join(filepath.Dir(socket), "owner")
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -104,7 +106,7 @@ func stopLegacy(socket string) error {
 	}
 	var pid int
 	if _, err = fmt.Fscan(f, &pid); err != nil || pid <= 1 {
-		return errors.New("cannot identify legacy watcher owner")
+		return errors.New("cannot identify the process of the running watch-service")
 	}
 	stop, err := watcherSignal(socket, pid)
 	if err != nil {
@@ -124,7 +126,7 @@ func stopLegacy(socket string) error {
 		if err = take(); err == nil {
 			return nil
 		}
-		return errors.New("legacy owner is not a verified recue watch-service")
+		return errors.New("the process that holds the lock is not a verified recue watch-service")
 	}
 	lsof, lookup := exec.LookPath("lsof")
 	if lookup != nil {
@@ -135,7 +137,7 @@ func stopLegacy(socket string) error {
 		if err = take(); err == nil {
 			return nil
 		}
-		return errors.New("cannot verify which watcher holds the legacy lock")
+		return errors.New("cannot verify which process holds the watch-service lock")
 	}
 	if err = take(); !errors.Is(err, syscall.EWOULDBLOCK) {
 		return err
@@ -152,7 +154,7 @@ func stopLegacy(socket string) error {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return errors.New("legacy recue watch-service still holds its lock; stop it and retry recue log")
+	return errors.New("the running recue watch-service still holds its lock; stop it and retry")
 }
 
 func (p pilot) upgradeHooks(root string) error {

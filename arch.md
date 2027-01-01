@@ -9,8 +9,8 @@ or starts a session in a repository.
 
 ## System Summary
 
-Today recue follows each session's transcript and pushes its notes, but a prompt hook still starts it, as
-Behavior describes. `## Product Direction` replaces it with one session watcher that needs no hooks.
+Today recue follows each session's transcript and pushes its notes, and each session keeps it running, as
+Behavior describes. `## Product Direction` also drops the choice of folders.
 
 A changed AC or plan idea, or an agent's question or approval stop, finds earlier goals by local
 embeddings. One read-only Claude call, the judge, decides whether a match bears on the choice. A finding
@@ -25,7 +25,7 @@ late. `recue log` sums the judge's calls, refusals and spend, and the watcher's 
 
 ## Major Components
 
-- `cmd/recue`: the CLI, the hooks and watcher service, the backtest, and the judge with its limits.
+- `cmd/recue`: the CLI, the watcher service and the program each session runs, the backtest, and the judge with its limits.
 - `internal/watch`: compass, trail, matching, the judge's prompts and checks, scope, and the live store.
 - `internal/push`: the senders that put a note into a running Claude or Codex session.
 - `internal/embed`: the local embeddings.
@@ -39,8 +39,8 @@ late. `recue log` sums the judge's calls, refusals and spend, and the watcher's 
 The watcher service follows each transcript, indexes it and, at a stop, matches it against earlier evidence. The judge takes the judge lock, clears stale call folders, refuses a
 call past the daily cap, logs the call's start, and runs `claude` with the turn and its matches on
 standard input. It logs the call's end and cost, checks the finding, and logs a drop. A ready finding
-is saved in the live store and pushed into its session. A note that cannot be pushed waits for the session's
-next prompt.
+is saved in the live store and pushed into its session. A note that cannot be pushed is tried again until the
+user types.
 
 ## Architecture Notes
 
@@ -71,8 +71,8 @@ another session's work bears on a choice that session faces. It stays read-only 
   - compass: the user's messages, each paired with the agent message it answers. It is the record of
     where the user wants to go.
 - Discovery: running Claude sessions come from Claude Code's per-process session files, which are not
-  documented. Loaded Codex sessions come from the Codex app server (`thread/loaded/list`,
-  `thread/read`). Past sessions come from the transcripts and the Codex session table.
+  documented. Running Codex sessions come from the writer locks that Codex holds while a thread is
+  loaded. Past sessions come from the transcripts.
 - Observation: both clients append to their transcripts as each message happens. recue follows them
   with file-change events, with no polling and no hooks.
 - Triggers: a new or changed AC or plan idea searches compass and other repositories' plan ideas. An
@@ -99,13 +99,12 @@ another session's work bears on a choice that session faces. It stays read-only 
     as one started with `-c` overrides, is out of reach.
   - Both interfaces are written by hand, with no new libraries.
 - Opt-in: every interactive session.
-- Service: one per user, held by an exclusive, non-blocking lock on one file; the kernel frees it if
+- Service: one per state folder, held by an exclusive, non-blocking lock on one file; the kernel frees it if
   the service crashes. Each session's recue child, a plain MCP server entry in each client's
   configuration, stays connected for the session's life and starts the service when it cannot connect. The
   installer adds both entries, each with its client's own command. A Codex child gets no thread ID; the
-  service finds threads through the daemon. The service
-  stops after a short grace period with no child connected, and closes its socket before it frees
-  the lock.
+  service finds threads by their writer locks. The service stops after a short grace period with no child
+  connected and no followed session running, and closes its socket before it frees the lock.
 - Privacy: the install grant covers reading and judging every session on the Mac. Before a write
   to a public repository, the writer checks that it contains no private plans or information.
 - Evidence and loops: a note cites its sources by session and time. A relayed message keeps its
@@ -259,13 +258,24 @@ another session's work bears on a choice that session faces. It stays read-only 
 
 ### Watcher installation and scope
 
-The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. It merges
-the five watcher events in Claude Code's settings.json and Codex's hooks.json for clients
-found on PATH. The commands bind the state and client homes to absolute paths, and the root for individual grants.
+The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. For each client found on PATH, it
+adds a user-level MCP server entry named `recue`, which runs `recue mcp`, with the client's own `mcp add` command.
+The entry binds the state and client homes to absolute paths, and the root for individual grants.
 A private install.json in the user's local recue data folder remembers those paths for future installs.
-A retry picks up missing clients and retains existing settings. Resolve any reported settings
-error before retrying. A custom command naming recue is left for the adopter to reconcile.
-Commands that call an external script without naming recue keep their existing registration.
+A retry picks up missing clients. It replaces recue's own older entry, keeps an equal one, and leaves and reports
+another program's entry of that name. When Claude Code refuses the new entry, install tries to put the older one back, and says so if that fails. Claude Code keeps user entries in its configuration folder when
+`CLAUDE_CONFIG_DIR` is set, even to the default folder, and in the home folder otherwise. So its command gets that
+variable as the install shell has it; when the shell has none, it gets a saved folder that is not the default.
+
+Once a client has its entry, the installer removes the five hooks that recue registered in Claude Code's
+settings.json and Codex's hooks.json up to v0.17.0. It keeps every other hook, and a recue hook that someone
+changed, which it reports. A client that did not get its entry keeps its hooks. Codex's saved trust for the removed
+hooks stays in its configuration and does nothing. `recue hook` remains for a session or settings file that still
+calls it, and a custom recue hook keeps working that far: it starts the service, prints nothing and exits 0, because a prompt hook that fails blocks the prompt.
+
+With observation on, the installer then stops the running service and starts the new one. It first checks the
+socket's peer, the command and the lock's holder. It waits for the new one to answer, for up to a minute, and exits nonzero
+when that one fails. A judge call that runs at that moment is spent and its finding lost.
 
 `recue doc` and `recue install` check each pinned file's size and SHA-256 in the local data folder that
 holds install.json, then embed one fixed string offline with the same child the watcher runs. No session
@@ -279,10 +289,9 @@ It rejects a body shorter or longer than its pinned size or with another SHA-256
 keeps only the pinned libraries and their license, under the names the libraries load, and skips every
 other entry. Each part is staged in a hidden folder and published by one rename after every check
 passes; a stage that an interrupted setup left is removed after an hour. Decline or EOF skips setup and
-continues hook registration. An approved setup failure exits nonzero and hook registration reports its
-result separately.
-Client trust, disabled hooks and sign-in remain under the user's control. Of the five events, the
-watcher uses only the prompt; the others stay registered until the installer removes them.
+continues with the clients. An approved setup failure exits nonzero and each client's result is reported
+separately.
+Sign-in remains under the user's control.
 
 An explicit sources array keeps its folder semantics. An empty array turns observation off.
 The saved `allRoot` choice admits all interactive sessions, including non-Git folders. Its old path
@@ -294,7 +303,7 @@ A backtest case can name the absolute AC path; a relative path must identify one
 metadata uses distinct work-tree labels and relative citations. Evidence text stays verbatim.
 
 On first use the upgrade stops the verified legacy owner and upgrades the original store to schema 2.
-The active-store marker points to its receipts, queue and feedback. A concurrent prompt uses the
+The active-store marker points to its receipts, queue and feedback. A concurrent session uses the
 same store and service. The ledger keeps started calls, even when shutdown interrupts one. Earlier
 binaries cannot load schema 2. A narrower grant rechecks sources and removes excluded evidence.
 
@@ -324,21 +333,28 @@ their age, and those changed in the last hour, each Claude project folder, and t
 session files, rollouts and writer locks appear, with the system's file events. It rescans
 every 30 s for what they miss.
 
-Each new complete line becomes the event a hook once gave: a prompt, a successful write, or
+Each new complete line becomes an event: a prompt, a successful write, or
 a turn end with the final reply. Claude's turn ends at its `turn_duration` record; Codex's at
 `task_complete`. A Codex write is a completed `FileChange` item. The service saves its place
 in a transcript only after complete lines. It reads a transcript
 again from its start when the file is replaced or shorter, or when its header or the bytes
 before its place changed. Reading stops before a line that is not a valid record or lacks a
 required field, and the service logs it. An event the store fails to record pauses
-observation, as a failed hook did; the next prompt recovers from the transcripts. A saved
+observation; the next prompt recovers from the transcripts. A saved
 place keeps no reply text or write input from a folder outside the allowed repositories, and
 a narrower grant removes what it no longer admits at the next scan. A turn that ended before the service's first scan after it started is history and
 gets no judge call. A turn end is recorded, with its event, in its session's receipt before
 it is judged, so a restart judges a recorded turn once. A call whose start is in the ledger
 is never made again. A session record ends when its client no longer reports it running and
-no judgement is in flight. The service ends when no running session started in, or last
-worked in, an allowed repository.
+no judgement is in flight.
+
+`recue mcp` is the program that each client runs with every session. It answers as an MCP server that offers
+nothing, holds one connection to the service, and ends when the client closes its input. With no service to connect
+to, it starts one and tries again, after 250 ms at first and up to 30 s. With observation off it starts none. The
+service holds an exclusive lock on one file beside its socket, so a second one exits at once. It writes one byte to
+each connection it takes, so a program can tell a service that is stopping from one that runs. It ends after 30 s
+with no program connected, no judge call, and no running session that started in, or last worked in, an allowed
+repository. Turning observation off ends it as soon as no judge call runs. It closes its socket before the lock is free.
 
 Each message counts for the repository its own line names: Claude's per-line folder and
 Codex's turn folder. A write from an allowed folder counts for the repository of the written
@@ -346,32 +362,26 @@ path. The folder a
 session started in decides nothing else. A Codex turn's lines wait for its folder; a turn
 that ends with none counts for no repository.
 
-Only the prompt hook is used. It decides by its own current folder, reads a small receipt
-for its client and session, and starts a stopped service. It records no prompt, since the
-service reads it from the transcript, and it does not open the embedding index. Every other
-hook payload changes nothing.
-
 The service pushes a ready note itself. Just before the send it reads the transcript after the turn's own end
 record. If the user has typed since, the note is late and is not sent. If that record is missing, the
 session's folder left the scope, the session is not running exactly once, or its socket is unsafe, the note
-stays ready for the prompt hook. A socket is safe when the user owns it and its folder, and no one else can
+stays ready, and the service tries all such notes again every 30 s, side by side. It is late once the user types or a newer turn ends. A socket is safe when the user owns it and its folder, and no one else can
 write there. Processes of the same user are trusted.
 
 - Claude Code: one JSON line to the session's inbox socket, within 1 s. The client sends no reply, so
   delivered means that its socket took the line. A session that holds or refuses messages from other
   sessions looks the same.
 - Codex: `initialize`, `initialized` and `thread/inject_items` over the app server's WebSocket, within 5 s.
-  A session on its own app server is out of reach and keeps the prompt hook.
+  A session on its own app server is out of reach, so its notes end late.
 
 Each note is sent at most once. The finding is saved first, then its receipt becomes ready. The receipt and
 then the finding become `sending` before the send. The result makes both `delivered`, `ready` again when the
 client surely did not take the note, or `unconfirmed` when that is unknown. An unconfirmed note is never sent
 again. The finding decides after a crash: one left at `sending` becomes `unconfirmed`, and one still ready is
 pushed when the service starts. A newer turn's receipt is never changed by an older send. A pushed finding
-records when it was sent; only the prompt hook records a display.
+records when it was sent. Only findings that a prompt hook gave, up to v0.17.0, also record a display.
 
-A note that waits for the hook enters `hookSpecificOutput.additionalContext` at the next prompt. Every new
-note opens with a header line, its local time and `recue private-origin`. The question, the open choice, the gap
+Every new note opens with a header line, its local time and `recue private-origin`. The question, the open choice, the gap
 and the evidence follow, one line each. The last line tells the agent to show those lines once, wait for the
 answer before it acts on that choice, answer any other request as usual, and keep private plans out of public writes.
 

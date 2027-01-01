@@ -240,10 +240,9 @@ func watchFolders(claude, codex string, projects []string) []string {
 	return out
 }
 
-// handle acts on one event as the service acted on the hook that gave it. A turn end is recorded in the
+// handle acts on one event. A turn end is recorded in the
 // session's receipt, with the event, before it is judged, so a restart judges it once. An event the store
-// fails to record pauses it, as a hook it failed to record did; the next prompt recovers from the
-// transcripts.
+// fails to record pauses it; the next prompt recovers from the transcripts.
 func (r *runner) handle(f *following, ev watch.Signal, scope watch.Scope, log timingLog) error {
 	repo := scope.RepoOf(r.root, ev.Hook.Cwd)
 	if !scope.Allows(repo) {
@@ -276,20 +275,29 @@ func (r *runner) handle(f *following, ev watch.Signal, scope watch.Scope, log ti
 	return nil
 }
 
-// receiveStop records a turn end in its session's receipt. fresh is false for a turn end recorded before.
+// receiveStop records a turn end in its session's receipt. fresh is false for a turn end recorded before. A note
+// that still waited in the receipt is late. When only that cannot be saved, the error ends the service, and the next
+// start makes the note late and judges the recorded turn.
 func (p pilot) receiveStop(sig watch.Signal, repo string) (fresh bool, err error) {
+	waiting := ""
 	err = p.receipt(sig.Client, sig.Hook.ID, func(r *turnReceipt) error {
 		key := turnKey(sig)
 		if key == r.Key || !sig.At.After(r.Stop) {
 			return errUnchanged
 		}
+		if r.Status == "ready" {
+			waiting = r.Notice
+		}
 		event := sig
-		*r = turnReceipt{PromptTurn: r.PromptTurn, Client: sig.Client, Session: sig.Hook.ID, Repo: repo, Key: key, Stop: sig.At, Prompt: r.Prompt, Status: "pending", Event: &event}
+		*r = turnReceipt{Client: sig.Client, Session: sig.Hook.ID, Repo: repo, Key: key, Stop: sig.At, Status: "pending", Event: &event}
 		fresh = true
 		return nil
 	})
 	if errors.Is(err, errUnchanged) {
 		err = nil
+	}
+	if err == nil && waiting != "" {
+		_, err = p.settleFinding(waiting, noteLate)
 	}
 	return fresh, err
 }

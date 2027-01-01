@@ -4,6 +4,23 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.18.0
+
+Decisions:
+
+- Start the service from a `recue mcp` entry in each client. It lives as long as the session, and needs no
+  hook or login agent.
+- End a note as late when the user types before it can be pushed. Only the hook could add it to a prompt.
+- Run one service for each state folder, not each user, so tests and trials stay apart.
+- Keep the service while a followed session runs, even with no program connected.
+- Leave Codex's saved trust entries. Codex owns that file, and they do nothing without the hooks.
+
+Risks:
+
+- A Codex session on its own app server, or a Claude session with no inbox socket, gets no notes.
+- An install that stops the service during a judge call loses that finding and its call.
+- The last review round's fixes had no reviewer pass. Tests cover them.
+
 ## v0.17.0
 
 Decisions:
@@ -31,7 +48,7 @@ Decisions:
 - Give notes to every interactive session in scope, with no folder opt-in, because the unit is the session.
 - Remove `recue watch` and its local matches, which served only folders without opt-in.
 - Call a note late when a prompt comes before its receipt is ready. Reading the store in the hook
-  caused races.
+  caused races. (replaced in v0.18.0)
 
 Risks:
 
@@ -102,7 +119,7 @@ Risks:
 Decisions:
 
 - Follow sessions from their transcripts. Keep the hooks registered, and use only the prompt hook,
-  until direct delivery replaces it.
+  until direct delivery replaces it. (replaced in v0.18.0)
 - Keep the folder opt-in and scope choice until direct delivery ships.
 - Treat turns that ended before the service's first scan as history, so a restart judges nothing twice.
 - Count a write only from an allowed folder, as the opt-in did before.
@@ -205,9 +222,9 @@ Decisions:
 
 Decisions:
 
-- Register watcher hooks during installation so adopters can use either client without editing its settings. Preserve existing hook restrictions on upgrade.
+- Register watcher hooks during installation so adopters can use either client without editing its settings. Preserve existing hook restrictions on upgrade. (replaced in v0.18.0)
 - Leave observation off until the user chooses individual folders or all Git repositories under one directory. The directory grant includes its root repository and future repositories. (replaced in v0.14.0)
-- Bind the hooks to the selected paths so a client launched from another shell uses the same grant. Keep client trust under user control.
+- Bind the hooks to the selected paths so a client launched from another shell uses the same grant. Keep client trust under user control. (replaced in v0.18.0)
 
 ## v0.3.0
 

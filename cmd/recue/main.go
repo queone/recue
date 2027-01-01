@@ -12,7 +12,7 @@ import (
 	"github.com/queone/recue/internal/embed"
 )
 
-const programVersion = "0.17.0"
+const programVersion = "0.18.0"
 
 const (
 	programName = "recue"
@@ -32,7 +32,7 @@ func (e usageError) Error() string { return e.msg }
 // commandFlags maps each command's accepted flag forms to their long names. A flag is a switch unless
 // valueFlags names it.
 var commandFlags = map[string]map[string]string{
-	"install": {}, "doc": {}, "hook": {}, "watch-service": {}, "missed": {},
+	"install": {}, "doc": {}, "mcp": {}, "watch-service": {}, "missed": {},
 	// The embedding child, which help leaves out.
 	embed.WorkerCommand: {},
 	"close":             {},
@@ -97,6 +97,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s v%s\n", programName, programVersion)
 		return 0
 	}
+	if cmd == "hook" {
+		retiredHook(os.Stdin)
+		return 0
+	}
 	if _, ok := commandFlags[cmd]; !ok {
 		fmt.Fprintf(stderr, "recue: unknown command %q; see: recue help\n", cmd)
 		return 2
@@ -146,7 +150,12 @@ func dispatch(cmd string, set map[string]bool, vals map[string][]string, pos []s
 			return err
 		}
 		return embed.Serve(os.Stdin, stdout)
-	case "hook", "watch-service", "missed":
+	case "mcp":
+		if err := want(cmd, pos, 0, ""); err != nil {
+			return err
+		}
+		return mcpServe(os.Stdin, stdout)
+	case "watch-service", "missed":
 		return liveCommand(cmd, pos, stdout)
 	case "close":
 		if len(pos) < 3 {

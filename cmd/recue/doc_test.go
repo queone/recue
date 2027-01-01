@@ -41,9 +41,7 @@ func newDocFixture(t *testing.T) docFixture {
 	must(t, os.MkdirAll(f.bin, 0700))
 	must(t, os.Symlink(exe, f.recue))
 	must(t, os.Symlink(exe, filepath.Join(f.bin, "embed")))
-	for _, name := range []string{"claude", "codex"} {
-		must(t, os.Symlink("/usr/bin/true", filepath.Join(f.bin, name)))
-	}
+	standIns(t, f.bin)
 	lib, model := []byte("library"), []byte("model weights")
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -125,7 +123,7 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 	t.Run("fresh setup then nothing to do", func(t *testing.T) {
 		f := newDocFixture(t)
 		out := f.run(t, "install", "\ny\n", true)
-		hasStrings(t, out, "Download llama.cpp b1", "Download test/model", "passed its offline check", "hooks registered")
+		hasStrings(t, out, "Download llama.cpp b1", "Download test/model", "passed its offline check", "runs recue with each new session")
 		if strings.Count(out, setupPrompt) != 1 || f.requests.Load() != 2 {
 			t.Fatal(f.requests.Load(), out)
 		}
@@ -139,16 +137,16 @@ func TestLocalEmbeddingSetup(t *testing.T) {
 		for _, answer := range []string{"\nn\n", "\n\n", ""} {
 			f := newDocFixture(t)
 			out := f.run(t, "install", answer, true)
-			hasStrings(t, out, setupPrompt, "hooks registered", "Local model unavailable")
+			hasStrings(t, out, setupPrompt, "runs recue with each new session", "Local model unavailable")
 			if f.requests.Load() != 0 {
 				t.Fatal("a declined setup downloaded", f.requests.Load())
 			}
 		}
 	})
-	t.Run("failed setup still registers hooks", func(t *testing.T) {
+	t.Run("failed setup still adds recue to the clients", func(t *testing.T) {
 		f := newDocFixture(t)
 		f.fail.Store(true)
-		hasStrings(t, f.run(t, "install", "\ny\n", false), "hooks registered", "Local model unavailable")
+		hasStrings(t, f.run(t, "install", "\ny\n", false), "runs recue with each new session", "Local model unavailable")
 		if _, err := os.Stat(filepath.Join(f.home, ".local/share/recue/llama-b1")); !os.IsNotExist(err) {
 			t.Fatal("a failed setup published a folder:", err)
 		}
