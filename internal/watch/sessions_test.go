@@ -122,7 +122,7 @@ func TestAllSessionCasesAndCitations(t *testing.T) {
 	crossTree := versions[0]
 	crossTree.Repo = two
 	input := string(JudgeInput(crossTree, []Scored{{Entry: &Entry{Repo: two, Kind: KindIdea, Idea: "IE2"}}}))
-	if strings.Contains(input, base) || !strings.Contains(input, "web-1/gavel/ac1-x.md") || !strings.Contains(input, "web-2 plan.md IE2") {
+	if strings.Contains(input, base) || !strings.Contains(input, "web-1/gavel/ac1-x.md") || !strings.Contains(input, "web-2 backlog IE2") {
 		t.Fatal(input)
 	}
 }

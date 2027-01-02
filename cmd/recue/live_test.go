@@ -228,6 +228,37 @@ func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	}
 }
 
+// AT1: in a work tree with no commits, a live finding cites an uncommitted backlog.md idea as a backlog idea.
+func TestLiveFindingCitesABacklogIdea(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	must(t, os.Rename(filepath.Join(l.root, "plan.md"), filepath.Join(l.root, "backlog.md")))
+	l.start(conflict)
+	l.plan("one")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
+	d, err := l.disk.Read()
+	must(t, err)
+	for _, n := range d.Notices {
+		if !strings.HasPrefix(n.Source, l.root+" backlog IE1, ") {
+			t.Fatalf("source: %q", n.Source)
+		}
+	}
+}
+
+// AT2: with both files, the live search reads only backlog.md.
+func TestLiveSearchReadsOnlyTheBacklog(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	must(t, os.Rename(filepath.Join(l.root, "plan.md"), filepath.Join(l.root, "backlog.md")))
+	write(t, filepath.Join(l.root, "plan.md"), "- IE2: @s97 PLAN-ONLY\n")
+	l.start(conflict)
+	l.plan("one")
+	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
+	if in := l.lastInput(); !strings.Contains(in, "keep manifest") || strings.Contains(in, "PLAN-ONLY") {
+		t.Fatalf("judge input:\n%s", in)
+	}
+}
+
 func TestLiveQuestionAndFeedback(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)

@@ -2,7 +2,7 @@
 
 ## Ideas To Explore
 
-Highest IE number used: 15
+Highest IE number used: 17
 
 ### Deferred
 
@@ -59,7 +59,18 @@ Highest IE number used: 15
     Install says so, and a rerun adds it.
   - Cost: keep the daily cap at 30 calls. Raise it only if `recue log` shows daily-cap
     refusals in normal use.
+
 ### Open
+
+- IE17: Follow-ups from reading ideas from `backlog.md`.
+  - Once the release is installed, run `gavel update` here and in each other adopter.
+    Running it first makes the old service record every idea there as withdrawn.
+  - Once every adopter has `backlog.md`, stop reading `plan.md` in the working tree.
+    Git history keeps reading it for commits from before the move.
+  - First refresh: the live read reads the backlog file, then loads its Git history,
+    which reads the file again. An edit in between gets the first read's time. This
+    was already so for `plan.md`.
+  - No test forces an edit or a rename between a live read and its modification time.
 
 - IE10: Guide ongoing tuning by one question: what did one session learn that
   would help the user decide what to do in another session, while there is still

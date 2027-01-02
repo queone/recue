@@ -28,8 +28,8 @@ const (
 	KindAgent      = "agent"
 	KindAC         = "ac"
 	KindMessage    = "message"    // words the user typed in a session
-	KindIdea       = "idea"       // one wording of a plan.md idea
-	KindWithdrawal = "withdrawal" // a plan.md idea that was removed
+	KindIdea       = "idea"       // one wording of a backlog idea
+	KindWithdrawal = "withdrawal" // a backlog idea that was removed
 )
 
 // noteMark matches the marker in recue's own notes: the header line's time and name, or the bracket that older
@@ -68,7 +68,7 @@ type Entry struct {
 }
 
 // Goal names the goal an entry belongs to: one user message, whatever chunk, by its session, time and text; or
-// one plan.md idea, whatever wording.
+// one backlog idea, whatever wording.
 func (e Entry) Goal() string {
 	if e.Session != "" {
 		return e.Kind + " " + e.Session + " " + e.Time.UTC().Format(time.RFC3339Nano) + " " + e.Hash
@@ -81,7 +81,7 @@ func (e Entry) Source() string {
 	where := e.Repo
 	switch e.Kind {
 	case KindIdea, KindWithdrawal:
-		return fmt.Sprintf("%s plan.md %s, %s", where, e.Idea, e.Time.Local().Format("2006-01-02 15:04"))
+		return fmt.Sprintf("%s backlog %s, %s", where, e.Idea, e.Time.Local().Format("2006-01-02 15:04"))
 	}
 	return fmt.Sprintf("%s session %s, %s", where, short(e.Session), e.Time.Local().Format("2006-01-02 15:04"))
 }

@@ -330,7 +330,7 @@ func TestBacktestMatchesTypedMessagesAndPlanIdeasOnly(t *testing.T) {
 	w.codexClient("c3", "beta", "codex_exec", [2]string{"user", "@s95 EXEC-TEXT"})
 	w.acSession("a1", 1, 30, "@ac plan")
 	out := w.okW(nil, "backtest", "--judge")
-	for _, want := range []string{"0.920 beta session c1", "0.910 beta session s1", "0.900 beta plan.md IE4",
+	for _, want := range []string{"0.920 beta session c1", "0.910 beta session s1", "0.900 beta backlog IE4",
 		": 3 at or above 0.80"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -1249,6 +1249,40 @@ func TestAFolderInsideARepositoryReadsTheRepositoryPlan(t *testing.T) {
 	if out := w.okW(nil, "backtest"); !strings.Contains(out, "ROOT-IDEA") || strings.Contains(out, "WEB-IDEA") ||
 		strings.Contains(out, "incomplete") {
 		t.Errorf("plans:\n%s", out)
+	}
+}
+
+// AT1: a backlog.md idea committed before an AC is cited as a backlog idea in a backtest.
+func TestBacktestCitesABacklogIdea(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, true)
+	beta := filepath.Join(w.root, "beta")
+	must(t, os.Remove(filepath.Join(beta, "plan.md")))
+	write(t, filepath.Join(beta, "backlog.md"), "# Backlog\n\n### Open\n\n- IE4: @s90 BETA-IDEA\n")
+	w.commitAt(beta, "backlog", w.at(0))
+	w.claudeSession("beta-reader", "beta", "cli", reply(w.at(0), "@s10 noted"))
+	w.acSession("a1", 1, 30, "@ac plan")
+	if out := w.okW(nil, "backtest"); !strings.Contains(out, "beta backlog IE4") || strings.Contains(out, "incomplete") {
+		t.Errorf("backtest:\n%s", out)
+	}
+}
+
+// AT2: with both files, a backtest reads only backlog.md; an idea added to plan.md meanwhile never appears.
+func TestBacktestReadsOnlyTheBacklog(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t, true)
+	beta := filepath.Join(w.root, "beta")
+	must(t, os.Remove(filepath.Join(beta, "plan.md")))
+	write(t, filepath.Join(beta, "backlog.md"), "# Backlog\n\n### Open\n\n- IE4: @s90 BETA-IDEA\n")
+	write(t, filepath.Join(beta, "plan.md"), "# Plan\n")
+	w.commitAt(beta, "both", w.at(0))
+	write(t, filepath.Join(beta, "plan.md"), "# Plan\n\n### Open\n\n- IE5: @s95 PLAN-IDEA\n")
+	w.commitAt(beta, "plan idea", w.at(1))
+	w.claudeSession("beta-reader", "beta", "cli", reply(w.at(0), "@s10 noted"))
+	w.acSession("a1", 1, 30, "@ac plan")
+	if out := w.okW(nil, "backtest"); !strings.Contains(out, "beta backlog IE4") || strings.Contains(out, "PLAN-IDEA") ||
+		strings.Contains(out, "IE5") {
+		t.Errorf("backtest:\n%s", out)
 	}
 }
 

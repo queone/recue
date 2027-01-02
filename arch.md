@@ -208,7 +208,7 @@ another session's work bears on a choice that session faces. It stays read-only 
   choice cannot be read; before each judge call, off leaves that case not judged.
 - Inputs: Claude transcripts under `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`), Codex rollouts
   under `$CODEX_HOME/sessions/` (default `~/.codex`), every `.jsonl` file under each `--transcripts` folder,
-  and the `plan.md` history of each work tree that an interactive session's records touch. One read gives
+  and the backlog history of each work tree that an interactive session's records touch. One read gives
   both the goals and the AC versions, confirmed Codex file changes included. Every copy of a transcript is read, a live one and its archive alike, and each
   distinct message and version counts once. Only an interactive session counts: a Claude record must say
   `entrypoint` `cli`, and a Codex session's metadata must name the terminal client (`codex-tui` or
@@ -216,12 +216,12 @@ another session's work bears on a choice that session faces. It stays read-only 
   subagent. Sidechains, meta records, compaction summaries, tool results and the wrappers that a client
   adds, such as command tags and environment blocks, give no entry.
 - Complete inputs: the run names each cause that makes its inputs incomplete: a transcript, folder or
-  `plan.md` that cannot be read; a transcript line ending in a newline that does not parse; a Claude user
+  backlog file that cannot be read; a transcript line ending in a newline that does not parse; a Claude user
   or assistant record, or a Codex `session_meta` or `response_item` record, without a field recue reads or
   with no content, or with content that is neither text nor a list of blocks that each hold the fields recue
   reads; a session folder that is not an absolute path; a Codex session without its client or source, or an
   item without its type; a line with no type; a link to a folder inside a walked folder, which is not
-  followed; a `--transcripts` path that is missing or not a folder; and a plan source whose `plan.md` history
+  followed; a `--transcripts` path that is missing or not a folder; and a plan source whose backlog history
   Git cannot read. Only a folder with no `.git` entry in it or above
   its real path has no history. Blank lines, and a missing Claude `projects` folder or Codex `sessions`
   folder, are no cause: they mean no history. Every cause prints before anything else can stop the run. Other record types are read only for their time. A last line with no
@@ -230,11 +230,15 @@ another session's work bears on a choice that session faces. It stays read-only 
   not a cause.
 - A message entry holds the user's own typed words, cut into chunks of at most 1,500 bytes. The agent reply
   just before it is kept as context, cut to 2,000 characters; the judge never takes it as a goal.
-- A plan entry holds one `- IE<N>:` line of a source's `plan.md`, with its indented continuation lines.
-  Each new wording is a new entry, dated by its commit. The working tree counts as one more revision, dated
-  by the run. An idea that a revision no longer holds gets a dated withdrawal. A missing `plan.md`, or one
-  that is not a regular file inside its repository, holds no ideas. The history comes from `git rev-parse`,
-  `log`, `ls-tree` and `show`, run as in `### Facts`.
+- A plan entry holds one `- IE<N>:` line of a source's backlog, with its indented continuation lines. The
+  backlog is `backlog.md`, or `plan.md`, the name `gavel` used before it renamed the file. Each revision
+  reads `backlog.md` when it has that entry, else `plan.md`, so the history runs across the rename: an idea
+  keeps its first date, and the rename withdraws nothing. An unusable `backlog.md` never falls back to
+  `plan.md`. Each new wording is a new entry, dated by its commit. The working tree counts as one more
+  revision, dated by the run. An idea that a revision no longer holds gets a dated withdrawal, which reads
+  `IE<N> was removed from the backlog`. A missing backlog file, or one that is not a regular file inside its
+  repository, holds no ideas. A finding cites an idea as `REPO backlog IE<N>`. The history comes from
+  `git rev-parse`, `log`, `ls-tree` and `show`, run as in `### Facts`.
 - Embeddings: a child `recue` process embeds each batch with a pinned `llama.cpp` build, loaded through
   recue's own `purego` binding with no cgo, and a pinned Q8 GGUF copy of `BAAI/bge-small-en-v1.5`. The
   parent passes texts as JSON lines and can kill the child at its timeout, so a library crash cannot stop the watcher. A text's
@@ -466,7 +470,7 @@ folder leaves the last confirmed checkpoint in place.
   as `2026-12-01 10:00:00.000`, or in RFC 3339; to the millisecond when it has a fraction, else to the
   second. It may be left out when the AC has one version. All three pass marks are needed, each a fraction
   from 0 to 1. A conflict's goal words, in any case, must pick out one goal: one user message, or one
-  `plan.md` idea in any of its wordings, found in the whole text, not chunk by chunk. Words that match several stop the run before it embeds, naming the
+  backlog idea in any of its wordings, found in the whole text, not chunk by chunk. Words that match several stop the run before it embeds, naming the
   case; words that match none make that case a miss. Retrieval is measured on the local top 5: the goal
   counts as retrieved when one of the 5 entries sent belongs to it.
 - Counts cover every listed case, each over all cases of its label: one not rebuilt is a miss. A conflict

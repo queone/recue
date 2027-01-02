@@ -50,8 +50,9 @@ Commands
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
     With observation on, read the user's messages in every interactive Claude
-    and Codex session, and each plan.md idea of the work trees they touch, into
-    an in-memory index of local embeddings. With it off, read nothing. Rebuild past AC versions from the same
+    and Codex session, and each backlog idea of the work trees they touch, into
+    an in-memory index of local embeddings. The backlog is backlog.md, or
+    plan.md when no backlog.md exists. With it off, read nothing. Rebuild past AC versions from the same
     transcripts and print, for each, the goals known when it was written that
     score at or above the threshold. With --judge, make read-only Claude calls
     that ask whether an AC misses an earlier goal. Write only the log in the

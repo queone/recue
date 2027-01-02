@@ -115,7 +115,7 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 		if err := stillOn(); err != nil {
 			return err
 		}
-		es, err := watch.PlanEntries(src, start)
+		es, err := watch.BacklogEntries(src, start)
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue

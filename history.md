@@ -4,6 +4,23 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.23.0
+
+Decisions:
+
+- Read ideas from `backlog.md`, or from `plan.md` when no `backlog.md` exists, in each commit and the working
+  tree, so history runs across `gavel`'s rename.
+- Cite an idea as `backlog IE<N>`, which stays right for both files.
+- Keep the working tree's `plan.md` fallback until every adopter has moved.
+- Run `gavel update` only after this release is installed, since the old service reads a missing `plan.md`
+  as every idea withdrawn.
+- Treat a `backlog.md` that is not a regular file as holding no ideas, with no fallback, so a folder's file
+  list never becomes ideas.
+
+Risks:
+
+- The first live refresh reads the backlog file twice, so an edit in between gets the first read's time.
+
 ## v0.22.1
 
 Decisions:

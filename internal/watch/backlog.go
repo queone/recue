@@ -16,7 +16,7 @@ import (
 
 var ideaLine = regexp.MustCompile(`^- (IE[0-9]+):`)
 
-// parseIdeas returns each plan.md idea's ID and its wording, on one line.
+// parseIdeas returns each backlog idea's ID and its wording, on one line.
 func parseIdeas(text string) map[string]string {
 	out := map[string]string{}
 	id := ""
@@ -46,17 +46,65 @@ func parseIdeas(text string) map[string]string {
 	return out
 }
 
-// planRevision is plan.md's ideas at one time.
-type planRevision struct {
+// ideaFile names dir's backlog file: backlog.md when its entry exists, else plan.md, the name gavel used
+// before it renamed the file. An entry that cannot be checked is an error, with backlog.md named, so plan.md
+// is never read in its place.
+func ideaFile(dir string) (string, error) {
+	_, err := os.Lstat(filepath.Join(dir, "backlog.md"))
+	switch {
+	case err == nil:
+		return "backlog.md", nil
+	case errors.Is(err, fs.ErrNotExist):
+		return "plan.md", nil
+	}
+	return "backlog.md", err
+}
+
+// readBacklog reads dir's backlog file with read, which takes the file's name, and returns that name. After
+// plan.md is read, the choice is made again, so a rename to backlog.md that lands between the two steps reads
+// the new file and withdraws nothing, even when a new plan.md appears meanwhile.
+func readBacklog(dir string, read func(name string) ([]byte, error)) (string, []byte, error) {
+	name, err := ideaFile(dir)
+	if err != nil {
+		return name, nil, err
+	}
+	b, err := read(name)
+	if name == "plan.md" {
+		switch again, e := ideaFile(dir); {
+		case e != nil:
+			return again, nil, e
+		case again == "backlog.md":
+			name = again
+			b, err = read(name)
+		}
+	}
+	return name, b, err
+}
+
+// fileError is a failure to read one backlog file, in a commit or in the working tree; its message names it.
+type fileError struct {
+	path string
+	err  error
+}
+
+func (e fileError) Error() string { return e.path + ": " + e.err.Error() }
+func (e fileError) Unwrap() error { return e.err }
+
+// regularBlob reports whether a Git tree entry's mode is a regular file's.
+func regularBlob(mode string) bool { return mode == "100644" || mode == "100755" }
+
+// backlogRevision is the backlog's ideas at one time.
+type backlogRevision struct {
 	Time  time.Time
 	Ideas map[string]string
 }
 
-// planRevisions returns plan.md's revisions in dir, oldest first: each commit that changed it, then the
-// working tree's, dated now. A plan source that is missing, a plan.md that exists but cannot be read, in a
-// commit or in the working tree, or a history that Git cannot read, is an error, so no idea is taken as
-// withdrawn. Only a folder with no .git entry in it or above it has no history.
-func planRevisions(dir string, now time.Time) ([]planRevision, error) {
+// backlogRevisions returns the backlog's revisions in dir, oldest first: each commit that changed backlog.md
+// or plan.md, then the working tree's, dated now. Each revision reads backlog.md when it has one, else
+// plan.md, so history runs across gavel's rename. A plan source that is missing, a backlog file that exists
+// but cannot be read, in a commit or in the working tree, or a history that Git cannot read, is an error, so
+// no idea is taken as withdrawn. Only a folder with no .git entry in it or above it has no history.
+func backlogRevisions(dir string, now time.Time) ([]backlogRevision, error) {
 	if info, err := os.Stat(dir); err != nil {
 		return nil, fmt.Errorf("the plan source cannot be read: %w", err)
 	} else if !info.IsDir() {
@@ -77,7 +125,7 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 		}
 		return out, nil
 	}
-	var revs []planRevision
+	var revs []backlogRevision
 	switch out, err := git("rev-parse", "--is-inside-work-tree"); {
 	case !inRepository(real):
 		// No .git entry in dir or above it, so its working tree is its only revision.
@@ -86,7 +134,7 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 	case strings.TrimSpace(string(out)) != "true":
 		return nil, fmt.Errorf("git rev-parse: %s is not in a work tree", dir)
 	default:
-		log, err := git("log", "--reverse", "--format=%H %cI", "--", "plan.md")
+		log, err := git("log", "--reverse", "--format=%H %cI", "--", "backlog.md", "plan.md")
 		if err != nil {
 			// A newly initialized work tree has no commit history yet.
 			ref, refErr := git("symbolic-ref", "-q", "HEAD")
@@ -109,27 +157,41 @@ func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 			if err != nil {
 				return nil, fmt.Errorf("git log gave a bad date for %s: %q", h, when)
 			}
-			// Paths are relative to dir, which may be a folder inside a larger repository. A commit that
-			// deletes plan.md holds no ideas.
-			tree, err := git("ls-tree", h, "--", "plan.md")
+			// Paths are relative to dir, which may be a folder inside a larger repository. A commit with
+			// neither file holds no ideas, and so does one whose chosen entry is not a regular file.
+			tree, err := git("ls-tree", "-z", h, "--", "backlog.md", "plan.md")
 			if err != nil {
 				return nil, err
 			}
-			var text []byte
-			if len(bytes.TrimSpace(tree)) > 0 {
-				if text, err = git("show", h+":./plan.md"); err != nil {
-					return nil, err
+			modes := map[string]string{}
+			for item := range strings.SplitSeq(string(tree), "\x00") {
+				if meta, path, ok := strings.Cut(item, "\t"); ok {
+					if f := strings.Fields(meta); len(f) > 0 {
+						modes[path] = f[0]
+					}
 				}
 			}
-			revs = append(revs, planRevision{Time: t, Ideas: parseIdeas(string(text))})
+			var text []byte
+			for _, name := range []string{"backlog.md", "plan.md"} {
+				if mode, ok := modes[name]; ok {
+					if regularBlob(mode) {
+						if text, err = git("show", h+":./"+name); err != nil {
+							return nil, fileError{filepath.Join(dir, name) + " in commit " + h, err}
+						}
+					}
+					break
+				}
+			}
+			revs = append(revs, backlogRevision{Time: t, Ideas: parseIdeas(string(text))})
 		}
 	}
-	// A missing plan.md, or one that is not a regular file inside dir, holds no ideas.
-	work, err := readInside(dir, "plan.md")
+	// A missing backlog file, or one that is not a regular file inside dir, holds no ideas. An unusable
+	// backlog.md never falls back to plan.md.
+	name, work, err := readBacklog(dir, func(name string) ([]byte, error) { return readInside(dir, name) })
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, fileError{filepath.Join(dir, name), err}
 	}
-	revs = append(revs, planRevision{Time: now, Ideas: parseIdeas(string(work))})
+	revs = append(revs, backlogRevision{Time: now, Ideas: parseIdeas(string(work))})
 	return revs, nil
 }
 
@@ -145,13 +207,16 @@ func inRepository(dir string) bool {
 	}
 }
 
-// PlanEntries returns the plan.md entries of the source repo, an absolute path: each wording and withdrawal,
-// dated.
-func PlanEntries(repo string, now time.Time) ([]Entry, error) {
+// BacklogEntries returns the backlog entries of the source repo, an absolute path: each wording and
+// withdrawal, dated. An error names the file that failed to read, or else the working tree's backlog file.
+func BacklogEntries(repo string, now time.Time) ([]Entry, error) {
 	dir := repo
-	revs, err := planRevisions(dir, now)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "plan.md"), err)
+	revs, err := backlogRevisions(dir, now)
+	if _, named := errors.AsType[fileError](err); named {
+		return nil, err
+	} else if err != nil {
+		name, _ := ideaFile(dir)
+		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, name), err)
 	}
 	return ideaEntries(repo, revs), nil
 }
@@ -178,7 +243,7 @@ func readInside(dir, rel string) ([]byte, error) {
 
 // ideaEntries returns repo's idea entries over revs: each new wording, and a withdrawal for an idea a revision
 // no longer holds. A wording that returns keeps its own date.
-func ideaEntries(repo string, revs []planRevision) []Entry {
+func ideaEntries(repo string, revs []backlogRevision) []Entry {
 	type last struct {
 		kind, hash string
 		time       time.Time
@@ -218,7 +283,7 @@ func ideaEntries(repo string, revs []planRevision) []Entry {
 		for _, id := range gone {
 			out = append(out, Entry{ID: entryID(KindWithdrawal, repo, id, r.Time.UTC().Format(time.RFC3339Nano)),
 				Kind: KindWithdrawal, Repo: repo, Idea: id, Time: r.Time,
-				Text: id + " was removed from plan.md", Hash: textHash("")})
+				Text: id + " was removed from the backlog", Hash: textHash("")})
 			latest[id] = last{KindWithdrawal, "", r.Time}
 		}
 	}

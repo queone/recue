@@ -46,7 +46,7 @@ func TestEverySessionThroughLiveAndReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	now := time.Now()
-	if _, e := PlanEntries(filepath.Join(root, "team", "app"), now); e != nil {
+	if _, e := BacklogEntries(filepath.Join(root, "team", "app"), now); e != nil {
 		t.Fatal("unborn repo:", e)
 	}
 	for label, dir := range map[string]string{"root": root, "child": filepath.Join(root, "team"), "grandchild": filepath.Join(root, "team", "app"), "outside": outside, "link": filepath.Join(root, "link")} {

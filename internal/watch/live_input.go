@@ -214,13 +214,19 @@ func Refresh(d LiveData, claude, codex string, scope Scope, emb embed.Embedder, 
 		if e != nil || real != dir {
 			return d, fmt.Errorf("cannot confirm plan source %s", repo)
 		}
-		b, e := readLiveFile(filepath.Join(repo, "plan.md"))
+		// The modification time comes from the same open file as the bytes, so a rename cannot separate them.
+		var info os.FileInfo
+		_, b, e := readBacklog(repo, func(name string) ([]byte, error) {
+			b, fi, e := readLiveFileInfo(filepath.Join(repo, name))
+			info = fi
+			return b, e
+		})
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return d, e
 		}
 		at := now
-		if st, e := os.Stat(filepath.Join(dir, "plan.md")); e == nil && st.ModTime().Before(at) {
-			at = st.ModTime()
+		if info != nil && info.ModTime().Before(at) {
+			at = info.ModTime()
 		}
 		// Load committed history once, then append only changes to the working copy.
 		var last []Entry
@@ -230,7 +236,7 @@ func Refresh(d LiveData, claude, codex string, scope Scope, emb embed.Embedder, 
 			}
 		}
 		if len(last) == 0 {
-			entries, err := PlanEntries(repo, at)
+			entries, err := BacklogEntries(repo, at)
 			if err != nil {
 				return d, err
 			}
@@ -244,7 +250,7 @@ func Refresh(d LiveData, claude, codex string, scope Scope, emb embed.Embedder, 
 					current[e.Idea] = e.Full
 				}
 			}
-			for _, e := range ideaEntries(repo, []planRevision{{Time: time.Time{}, Ideas: current}, {Time: at, Ideas: parseIdeas(string(b))}}) {
+			for _, e := range ideaEntries(repo, []backlogRevision{{Time: time.Time{}, Ideas: current}, {Time: at, Ideas: parseIdeas(string(b))}}) {
 				if !e.Time.IsZero() {
 					d.TrailEntries = append(d.TrailEntries, e)
 				}
@@ -673,7 +679,7 @@ func (r GoalRef) Current(scope Scope, now time.Time) bool {
 	if r.Kind != KindIdea {
 		return true
 	}
-	b, e := readLiveFile(filepath.Join(r.Repo, "plan.md"))
+	_, b, e := readBacklog(r.Repo, func(name string) ([]byte, error) { return readLiveFile(filepath.Join(r.Repo, name)) })
 	if e != nil {
 		return false
 	}
@@ -967,32 +973,38 @@ func (d *LiveData) sortTrail() {
 // Read the named regular file through verified directory handles. A link cannot
 // transfer another repository's authority to a plan or an AC. path is absolute.
 func readLiveFile(path string) ([]byte, error) {
+	b, _, err := readLiveFileInfo(path)
+	return b, err
+}
+
+// readLiveFileInfo is readLiveFile that also returns the file's information, from the same open file.
+func readLiveFileInfo(path string) ([]byte, os.FileInfo, error) {
 	rel := strings.TrimPrefix(path, "/")
 	if !filepath.IsAbs(path) || !filepath.IsLocal(rel) {
-		return nil, errors.New("invalid live path")
+		return nil, nil, errors.New("invalid live path")
 	}
 	dir, err := os.OpenRoot("/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { dir.Close() }()
 	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
 	for _, name := range parts[:len(parts)-1] {
 		want, e := dir.Lstat(name)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		if !want.IsDir() {
-			return nil, errors.New("unverified live directory")
+			return nil, nil, errors.New("unverified live directory")
 		}
 		child, e := dir.OpenRoot(name)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		actual, e := child.Stat(".")
 		if e != nil || !os.SameFile(want, actual) {
 			child.Close()
-			return nil, errors.New("live directory changed")
+			return nil, nil, errors.New("live directory changed")
 		}
 		dir.Close()
 		dir = child
@@ -1000,21 +1012,27 @@ func readLiveFile(path string) ([]byte, error) {
 	name := parts[len(parts)-1]
 	want, err := dir.Lstat(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !want.Mode().IsRegular() {
-		return nil, errors.New("live evidence must be a regular file")
+		return nil, nil, errors.New("live evidence must be a regular file")
 	}
 	f, err := dir.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(want, actual) {
-		return nil, errors.New("live file changed")
+		return nil, nil, errors.New("live file changed")
 	}
-	return io.ReadAll(f)
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The information is taken after the read, so an edit during it gets its own time.
+	after, err := f.Stat()
+	return b, after, err
 }
 
 func confirmedSource(path string, size int64, hash string) bool {
