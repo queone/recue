@@ -265,6 +265,8 @@ func (p pilot) serve() error {
 	if e != nil {
 		return e
 	}
+	// One evidence cache serves every copy of the store value below, the traced ones included.
+	p.disk.Cache = watch.NewEvidenceCache()
 	r := runner{pilot: p}
 	log := timingLog{path: filepath.Join(p.disk.Dir, "timings")}
 	// traced gives a copy of the store that logs each slow transaction under step.
@@ -387,7 +389,7 @@ func (p pilot) serve() error {
 			return e
 		}
 		if string(gen) != lastGeneration {
-			d, e := traced("client reload").Read()
+			d, e := traced("client reload").ReadState()
 			if e != nil {
 				return e
 			}

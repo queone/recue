@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.24.0 | AC23: write only the store part that changed |
 | 0.23.1 | Update gavel to v0.102.0 |
 | 0.23.0 | AC24: read ideas from backlog.md, with plan.md as fallback, across the rename |
 | 0.22.1 | Skip the expiry pass's store write when nothing changed |

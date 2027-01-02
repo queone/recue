@@ -2,7 +2,7 @@
 
 ## Ideas To Explore
 
-Highest IE number used: 17
+Highest IE number used: 18
 
 ### Deferred
 
@@ -62,9 +62,16 @@ Highest IE number used: 17
 
 ### Open
 
+- IE18: Follow-ups from writing only the store part that changed.
+  - After install and 30m of busy use, take the store change's field reading: the share of new
+    generations with a new evidence segment, and the CPU share beside 16.6%.
+  - No test makes the cache fill fail after a commit, which should leave the cache
+    empty and the commit standing.
+  - Test limits: the checkpoint test would miss an evidence file written and removed
+    within one write; no test fails if the service stops creating its cache; a refused
+    write in the byte-limit test checks only the state segment's name.
+
 - IE17: Follow-ups from reading ideas from `backlog.md`.
-  - Run `gavel update` in each other adopter. v0.23.0 is installed, so the move
-    withdraws no idea there.
   - Once every adopter has `backlog.md`, stop reading `plan.md` in the working tree.
     Git history keeps reading it for commits from before the move.
   - First refresh: the live read reads the backlog file, then loads its Git history,
@@ -95,10 +102,6 @@ Highest IE number used: 17
     unseen. Accepted in v0.12.0.
   - Relative Codex paths: a file change with a relative path that arrives before its
     turn's folder is dropped. None has been seen.
-  - Store writes: each write rewrites the whole 54 MB store, about 17 GB an hour in
-    active use, and each reload rereads it. The expiry pass no longer writes when
-    nothing changed, but it still loads the store each minute. The AC for writing only
-    the changed part, `gavel/ac23-write-only-the-changed-store-part.md`, is planned.
   - Tests:
     - The pause test shows only that observation resumes; it cannot inject a
       short-lived store failure.

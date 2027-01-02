@@ -304,8 +304,18 @@ A backtest case can name the absolute AC path; a relative path must identify one
 metadata uses distinct work-tree labels and relative citations. Evidence text stays verbatim.
 
 The live store is `watch/store` in the state folder, and the service's socket and lock follow from that path.
-A store segment must open with `recue-seg1` and hold schema 2; recue reads no other form. A concurrent
-session uses the same store and service. The ledger keeps started calls, even when shutdown interrupts one.
+A store generation is schema 3: the `current` manifest names a state segment and an evidence segment, and
+each must open with `recue-seg1` and hold schema 3. The evidence segment holds the goals, trail entries, AC
+versions, their vectors and the model; the state segment holds the rest. Every write saves a new state
+segment, and saves a new evidence segment only when the evidence changed by value. The service keeps one
+decoded copy of the evidence segment, keyed by its name and file. Its own evidence write stores a copy that
+equals a disk read; evidence written by another process is decoded on the next read. It learns the client
+list from the state segment alone. A manifest naming one schema 2 segment is read as it is until the first
+write migrates it; recue reads no other form. Before staging, a write syncs the folder and removes any segment or
+staged manifest that `current` does not name; after the switch it removes the segments the new manifest
+does not name. The new generation's segments, reused evidence included, stay within half the byte limit,
+less the reserve for a pause record. A concurrent session uses the same store and service. The ledger keeps
+started calls, even when shutdown interrupts one.
 
 While observation is off, only the 30-day limit removes saved data. An aged sent finding keeps its ID and
 verdict and loses its quotes and reason; an aged unsent finding or missed connection goes. `recue log`,

@@ -4,6 +4,22 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.24.0
+
+Decisions:
+
+- Split each store generation into a state segment, written by every write, and an evidence segment,
+  written only when the evidence changed, under one manifest.
+- This reopens the v0.9.0 one-segment rule. The one manifest keeps scope, retention and the size limit
+  atomic, which was that rule's reason.
+- Migrate the schema 2 store on its first write, so its goals and trail are kept.
+- Keep one decoded evidence copy in the service, keyed by segment name and file identity, with 128-bit random
+  segment names.
+
+Risks:
+
+- Every write still copies and compares the evidence in memory, about 40 ms on the live store.
+
 ## v0.23.0
 
 Decisions:

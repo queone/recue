@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,11 +32,154 @@ const retention = Retention
 
 // LiveStore publishes a complete generation, including input positions and call claims.
 // A process lock serializes hook, worker and Director transactions, never a model call.
+// A generation has two parts under one manifest: state, written by every transaction, and
+// evidence, written only when it changed.
 type LiveStore struct {
 	Dir   string
 	Limit int64
 	// Trace, when set, receives the timing of each transaction this value runs.
 	Trace func(Timing)
+	// Cache, when set, keeps the decoded evidence part for every copy of this value.
+	Cache *EvidenceCache
+	// syncFolder, when set, replaces the folder sync, so a test can make it fail.
+	syncFolder func(dir string) error
+}
+
+func (s LiveStore) syncDir() error {
+	if s.syncFolder != nil {
+		return s.syncFolder(s.Dir)
+	}
+	return syncDir(s.Dir)
+}
+
+// EvidenceCache keeps one decoded evidence part, keyed by its segment's name and file identity, so
+// a transaction whose generation still names that same file decodes no evidence. It shares no
+// slice, map or vector with any caller: each reader gets a deep copy, and a write that saves new
+// evidence stores its own, with each time as a disk read gives it.
+type EvidenceCache struct {
+	mu      sync.Mutex
+	name    string
+	file    os.FileInfo
+	ev      evidence
+	decodes int // how many evidence segments this cache decoded
+}
+
+// NewEvidenceCache gives an empty cache.
+func NewEvidenceCache() *EvidenceCache { return &EvidenceCache{} }
+
+// evidence is a generation's evidence part: goals, trail entries, AC versions, their vectors,
+// and the model that made the vectors.
+type evidence struct {
+	Compass, TrailEntries []Entry
+	Trail                 []Version
+	Info                  embed.Info
+}
+
+func evidenceOf(d *LiveData) evidence {
+	return evidence{Compass: d.Compass, TrailEntries: d.TrailEntries, Trail: d.Trail, Info: d.Info}
+}
+
+func (e evidence) into(d *LiveData) {
+	d.Compass, d.TrailEntries, d.Trail, d.Info = e.Compass, e.TrailEntries, e.Trail, e.Info
+}
+
+// clone gives a deep copy of e that keeps each nil slice nil.
+func (e evidence) clone() evidence {
+	entries := func(in []Entry) []Entry {
+		if in == nil {
+			return nil
+		}
+		out := slices.Clone(in)
+		for i := range out {
+			out[i].Vecs = cloneVecs(in[i].Vecs)
+		}
+		return out
+	}
+	out := evidence{Compass: entries(e.Compass), TrailEntries: entries(e.TrailEntries), Info: e.Info}
+	if e.Trail != nil {
+		out.Trail = slices.Clone(e.Trail)
+		for i := range out.Trail {
+			out.Trail[i].Vectors = cloneVecs(e.Trail[i].Vectors)
+		}
+	}
+	return out
+}
+
+func cloneVecs(in [][]float32) [][]float32 {
+	if in == nil {
+		return nil
+	}
+	n := 0
+	for _, v := range in {
+		n += len(v)
+	}
+	all := make([]float32, n)
+	out := make([][]float32, len(in))
+	for i, v := range in {
+		if v == nil {
+			continue
+		}
+		out[i] = all[:len(v):len(v)]
+		copy(out[i], v)
+		all = all[len(v):]
+	}
+	return out
+}
+
+// equal reports whether e and o hold the same values, with each nil slice matched only by nil.
+func (e evidence) equal(o evidence) bool {
+	entries := func(a, b []Entry) bool {
+		if (a == nil) != (b == nil) || len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if !sameEntry(&a[i], &b[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	if e.Info != o.Info || !entries(e.Compass, o.Compass) || !entries(e.TrailEntries, o.TrailEntries) {
+		return false
+	}
+	if (e.Trail == nil) != (o.Trail == nil) || len(e.Trail) != len(o.Trail) {
+		return false
+	}
+	for i := range e.Trail {
+		if !sameVersion(&e.Trail[i], &o.Trail[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// entryFields and versionFields count the fields that sameEntry and sameVersion compare, so a
+// test fails when a field is added without being compared.
+const entryFields, versionFields = 15, 13
+
+func sameEntry(x, y *Entry) bool {
+	return x.SourceRecord == y.SourceRecord && x.Writer == y.Writer && x.ID == y.ID && x.Kind == y.Kind &&
+		x.Repo == y.Repo && x.Session == y.Session && x.Idea == y.Idea && x.Time == y.Time && x.Text == y.Text &&
+		x.Full == y.Full && x.Turn == y.Turn && x.Final == y.Final && x.Context == y.Context && x.Hash == y.Hash &&
+		sameVecs(x.Vecs, y.Vecs)
+}
+
+func sameVersion(x, y *Version) bool {
+	return x.SourceRecord == y.SourceRecord && x.Order == y.Order && x.ToolID == y.ToolID && x.Model == y.Model &&
+		x.AC == y.AC && x.Repo == y.Repo && x.Session == y.Session && x.Writer == y.Writer && x.Time == y.Time &&
+		x.Text == y.Text && x.Rebuilt == y.Rebuilt && x.Native == y.Native && sameVecs(x.Vectors, y.Vectors)
+}
+
+func sameVecs(a, b [][]float32) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if (a[i] == nil) != (b[i] == nil) || !slices.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Timing splits one store transaction into its lock wait, load, change and save.
@@ -136,38 +280,234 @@ type LiveData struct {
 	Incomplete   string
 }
 
-// schema is the store's format. A store of any other format is not read.
-const schema = 2
+// schema is the store's format. A store of any other format is not read, except legacySchema, which the
+// first write migrates.
+const schema = 3
+
+// legacySchema is the one-segment format before schema 3: a manifest naming one segment that holds both parts.
+const legacySchema = 2
 
 func freshLive() LiveData {
 	return LiveData{Schema: schema, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Follow: map[string]FollowPoint{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
 }
 
-func (s LiveStore) load() (LiveData, string, error) {
-	d := freshLive()
+// manifest is what `current` names: a state segment and an evidence segment, or one legacy segment.
+type manifest struct{ state, evidence, legacy string }
+
+func (m manifest) names(name string) bool {
+	return name != "" && (name == m.state || name == m.evidence || name == m.legacy)
+}
+
+func (s LiveStore) readManifest() (manifest, error) {
 	b, err := os.ReadFile(filepath.Join(s.Dir, "current"))
 	if errors.Is(err, os.ErrNotExist) {
-		return d, "", nil
+		return manifest{}, nil
 	}
 	if err != nil {
-		return d, "", err
+		return manifest{}, err
 	}
-	name := string(b)
-	if filepath.Base(name) != name || !strings.HasPrefix(name, "segment-") {
-		return d, "", errors.New("invalid live manifest")
+	names := strings.Fields(string(b))
+	for _, name := range names {
+		if filepath.Base(name) != name || !strings.HasPrefix(name, "segment-") {
+			return manifest{}, errors.New("invalid live manifest")
+		}
 	}
-	b, err = os.ReadFile(filepath.Join(s.Dir, name))
+	switch len(names) {
+	case 1:
+		return manifest{legacy: names[0]}, nil
+	case 2:
+		if names[0] == names[1] {
+			return manifest{}, errors.New("invalid live manifest")
+		}
+		return manifest{state: names[0], evidence: names[1]}, nil
+	}
+	return manifest{}, errors.New("invalid live manifest")
+}
+
+// readSegment decodes the named segment into d and checks its schema.
+func (s LiveStore) readSegment(name string, d *LiveData, want int) error {
+	b, err := os.ReadFile(filepath.Join(s.Dir, name))
 	if err != nil {
-		return d, name, err
+		return err
 	}
 	d.Schema = 0
-	if err = decodeSegment(b, &d); err != nil {
-		return d, name, err
+	if err = decodeSegment(b, d); err != nil {
+		return err
 	}
-	if d.Schema != schema {
-		return d, name, fmt.Errorf("unsupported live schema %d", d.Schema)
+	if d.Schema != want {
+		return fmt.Errorf("unsupported live schema %d", d.Schema)
 	}
-	return d, name, nil
+	return nil
+}
+
+// loaded is one generation as a transaction reads it: data the caller may change, and the
+// evidence as stored, which nothing changes.
+type loaded struct {
+	m    manifest
+	d    LiveData
+	base evidence
+}
+
+// load reads the generation `current` names. Without withEvidence it reads the state part
+// alone, and d holds no evidence. A legacy segment gives both parts, with no reusable evidence.
+// d's evidence is a copy of base when the cache holds base or when mutable says the caller will
+// change d; otherwise d owns base.
+func (s LiveStore) load(withEvidence, mutable bool) (loaded, error) {
+	l := loaded{d: freshLive()}
+	var err error
+	if l.m, err = s.readManifest(); err != nil || l.m == (manifest{}) {
+		return l, err
+	}
+	if l.m.legacy != "" {
+		if err = s.readSegment(l.m.legacy, &l.d, legacySchema); err != nil {
+			return l, err
+		}
+		l.d.Schema = schema
+		if !withEvidence {
+			evidence{}.into(&l.d)
+		}
+		return l, nil
+	}
+	if err = s.readSegment(l.m.state, &l.d, schema); err != nil {
+		return l, err
+	}
+	if !withEvidence {
+		return l, nil
+	}
+	if l.base, err = s.evidence(l.m.evidence); err != nil {
+		return l, err
+	}
+	if s.Cache != nil || mutable {
+		l.base.clone().into(&l.d)
+	} else {
+		l.base.into(&l.d)
+	}
+	return l, nil
+}
+
+// evidence gives the named evidence part as stored: the cache's copy when the cache holds that
+// segment, else a decoded one, which then fills the cache. The caller must not change it.
+// A missing evidence file is an error even when the cache holds it, so no write publishes a
+// generation that a new process cannot read.
+func (s LiveStore) evidence(name string) (evidence, error) {
+	file, err := os.Stat(filepath.Join(s.Dir, name))
+	if err != nil {
+		return evidence{}, err
+	}
+	if s.Cache != nil {
+		s.Cache.mu.Lock()
+		defer s.Cache.mu.Unlock()
+		// A retired name that a later write reuses is another file, so it misses.
+		if c := s.Cache; c.name == name && os.SameFile(c.file, file) && c.file.Size() == file.Size() &&
+			c.file.ModTime().Equal(file.ModTime()) {
+			return c.ev, nil
+		}
+	}
+	var d LiveData
+	if err = s.readSegment(name, &d, schema); err != nil {
+		return evidence{}, err
+	}
+	ev := evidenceOf(&d)
+	if s.Cache != nil {
+		s.Cache.name, s.Cache.file, s.Cache.ev = name, file, ev
+		s.Cache.decodes++
+	}
+	return ev, nil
+}
+
+// remember makes the cache hold ev as the named segment, in a copy of its own that equals what a
+// disk read gives. base is the evidence the write loaded, already as a disk read gives it, so only
+// entries that differ from it need the segment's JSON round trip. A copy that cannot be made leaves
+// the cache empty, so the next read decodes; the commit stands.
+func (s LiveStore) remember(name string, ev, base evidence) {
+	if s.Cache == nil {
+		return
+	}
+	c, err := asDecoded(ev, base)
+	var file os.FileInfo
+	if err == nil {
+		file, err = os.Stat(filepath.Join(s.Dir, name))
+	}
+	s.Cache.mu.Lock()
+	defer s.Cache.mu.Unlock()
+	if err != nil {
+		s.Cache.name, s.Cache.file, s.Cache.ev = "", nil, evidence{}
+		return
+	}
+	s.Cache.name, s.Cache.file, s.Cache.ev = name, file, c
+}
+
+// asDecoded gives a deep copy of ev as a disk read of its segment gives it: strings and times after
+// the JSON round trip, a goal with no vectors holding nil, and each entry in the list its kind decodes
+// to. An entry equal to base's at the same place is already in that form.
+func asDecoded(ev, base evidence) (evidence, error) {
+	c := ev.clone()
+	fix := func(list, was []Entry) error {
+		for i := range list {
+			if i < len(was) && sameEntry(&list[i], &was[i]) {
+				continue
+			}
+			vecs := list[i].Vecs
+			list[i].Vecs = nil
+			b, err := json.Marshal(list[i])
+			if err != nil {
+				return err
+			}
+			var out Entry
+			if err = json.Unmarshal(b, &out); err != nil {
+				return err
+			}
+			if len(vecs) > 0 {
+				out.Vecs = vecs
+			}
+			list[i] = out
+		}
+		return nil
+	}
+	if err := fix(c.Compass, base.Compass); err != nil {
+		return c, err
+	}
+	if err := fix(c.TrailEntries, base.TrailEntries); err != nil {
+		return c, err
+	}
+	for i := range c.Trail {
+		if i < len(base.Trail) && sameVersion(&c.Trail[i], &base.Trail[i]) {
+			continue
+		}
+		b, err := json.Marshal(c.Trail[i])
+		if err != nil {
+			return c, err
+		}
+		var out Version
+		if err = json.Unmarshal(b, &out); err != nil {
+			return c, err
+		}
+		c.Trail[i] = out
+	}
+	b, err := json.Marshal(c.Info)
+	if err == nil {
+		err = json.Unmarshal(b, &c.Info)
+	}
+	// Decoding files each goal by its kind: messages in the compass, the rest in the trail entries.
+	var compass, trail []Entry
+	for _, e := range append(c.Compass, c.TrailEntries...) {
+		if e.Kind == KindMessage {
+			compass = append(compass, e)
+		} else {
+			trail = append(trail, e)
+		}
+	}
+	c.Compass, c.TrailEntries = compass, trail
+	return c, err
+}
+
+// newSegment creates a segment file with a 128-bit random name, so a retired name never returns.
+func (s LiveStore) newSegment() (*os.File, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(s.Dir, "segment-"+hex.EncodeToString(id[:])), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 }
 
 // segmentMagic opens a segment, which keeps goal vectors as raw bytes after its JSON.
@@ -339,11 +679,19 @@ func (s LiveStore) locked(how int, fn func(wait time.Duration) error) error {
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return fn(time.Since(start))
 }
-func (s LiveStore) Read() (d LiveData, err error) {
+
+// Read gives the whole generation, in a copy the caller owns.
+func (s LiveStore) Read() (LiveData, error) { return s.read(true) }
+
+// ReadState gives the state part alone, with no goals, trail entries, AC versions or model, and
+// opens no evidence segment.
+func (s LiveStore) ReadState() (LiveData, error) { return s.read(false) }
+
+func (s LiveStore) read(withEvidence bool) (d LiveData, err error) {
 	err = s.locked(syscall.LOCK_SH, func(wait time.Duration) error {
 		start := time.Now()
-		var e error
-		d, _, e = s.load()
+		l, e := s.load(withEvidence, false)
+		d = l.d
 		if s.Trace != nil {
 			s.Trace(Timing{Wait: wait, Load: time.Since(start)})
 		}
@@ -386,6 +734,10 @@ func syncDir(dir string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+// Update runs fn on the generation and publishes the result. Every publication writes a new state
+// segment. It writes a new evidence segment only when fn changed the evidence, by value, or when the
+// generation has no reusable evidence segment.
 func (s LiveStore) Update(fn func(*LiveData) error) error {
 	return s.locked(syscall.LOCK_EX, func(wait time.Duration) error {
 		t := Timing{Wait: wait}
@@ -404,15 +756,23 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 				s.Trace(t)
 			}()
 		}
-		d, current, err := s.load()
+		l, err := s.load(true, true)
 		if err != nil {
 			return err
 		}
 		t.Load, step = max(time.Since(step), time.Nanosecond), time.Now()
+		d := l.d
 		if err = fn(&d); err != nil {
 			return err
 		}
 		t.Change, step = max(time.Since(step), time.Nanosecond), time.Now()
+		ev := evidenceOf(&d)
+		writeEvidence := l.m.evidence == "" || !ev.equal(l.base)
+		// A crash's leftovers are removed first, under the lock, so they never count against this write.
+		// The folder is synced first, so the files that `current` names are those a crash would keep.
+		if err = s.syncDir(); err != nil {
+			return err
+		}
 		files, err := os.ReadDir(s.Dir)
 		if err != nil {
 			return err
@@ -423,7 +783,7 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 		}
 		generationMax := (limit - 8192) / 2
 		for _, f := range files {
-			if strings.HasPrefix(f.Name(), "segment-") && f.Name() != current {
+			if (strings.HasPrefix(f.Name(), "segment-") || f.Name() == "next") && !l.m.names(f.Name()) {
 				if err = os.Remove(filepath.Join(s.Dir, f.Name())); err != nil {
 					return err
 				}
@@ -434,31 +794,55 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 				return e
 			}
 			limit -= i.Size()
+			if !writeEvidence && f.Name() == l.m.evidence {
+				// Reused evidence counts toward the new generation's cap.
+				generationMax -= i.Size()
+			}
 		}
-		f, err := os.CreateTemp(s.Dir, "segment-")
-		if err != nil {
-			return err
-		}
+		// One budget covers every file this write stages.
+		lw := &limitedWriter{room: min(limit-4096, generationMax)}
+		var staged []string
 		keep := false
 		defer func() {
-			f.Close()
 			if !keep {
-				os.Remove(f.Name())
+				for _, name := range staged {
+					os.Remove(filepath.Join(s.Dir, name))
+				}
 			}
 		}()
-		// The header is patched in place, so the segment needs no second pass or buffer.
-		lw := &limitedWriter{f, min(limit-4096, generationMax)}
-		bw := bufio.NewWriterSize(lw, 256<<10)
-		if err = encodeSegment(flushedAt{f, bw}, bw, d); err != nil {
-			return err
+		stage := func(part LiveData) (string, error) {
+			f, err := s.newSegment()
+			if err != nil {
+				return "", err
+			}
+			defer f.Close()
+			staged = append(staged, filepath.Base(f.Name()))
+			// The header is patched in place, so the segment needs no second pass or buffer.
+			lw.Writer = f
+			bw := bufio.NewWriterSize(lw, 256<<10)
+			part.Schema = schema
+			if err = encodeSegment(flushedAt{f, bw}, bw, part); err != nil {
+				return "", err
+			}
+			if err = bw.Flush(); err != nil {
+				return "", err
+			}
+			if err = f.Sync(); err != nil {
+				return "", err
+			}
+			return filepath.Base(f.Name()), f.Close()
 		}
-		if err = bw.Flush(); err != nil {
-			return err
+		next := manifest{evidence: l.m.evidence}
+		if writeEvidence {
+			var part LiveData
+			ev.into(&part)
+			if next.evidence, err = stage(part); err != nil {
+				return err
+			}
 		}
-		if err = f.Sync(); err != nil {
-			return err
-		}
-		if err = f.Close(); err != nil {
+		state := d
+		evidence{}.into(&state)
+		if next.state, err = stage(state); err != nil {
 			return err
 		}
 		m := filepath.Join(s.Dir, "next")
@@ -466,7 +850,7 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 		if err != nil {
 			return err
 		}
-		if _, err = mf.WriteString(filepath.Base(f.Name())); err == nil {
+		if _, err = mf.WriteString(next.state + "\n" + next.evidence + "\n"); err == nil {
 			err = mf.Sync()
 		}
 		ce := mf.Close()
@@ -480,11 +864,19 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 			return err
 		}
 		keep = true
-		if err = syncDir(s.Dir); err != nil {
+		if err = s.syncDir(); err != nil {
 			return err
 		}
-		if current != "" {
-			return os.Remove(filepath.Join(s.Dir, current))
+		if writeEvidence {
+			s.remember(next.evidence, ev, l.base)
+		}
+		// Only now, with the new manifest durable, go the segments it does not name.
+		for _, old := range []string{l.m.state, l.m.evidence, l.m.legacy} {
+			if old != "" && !next.names(old) {
+				if err = os.Remove(filepath.Join(s.Dir, old)); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})

@@ -572,10 +572,13 @@ func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
 
 // TestExpirySavesOnlyChanges checks that the service's expiry pass rewrites the store only when it ends a
 // session or ages something out.
+// AT1 (AC23): the service's expiry pass, with no ended session on a store where nothing expires, succeeds and
+// leaves the generation as it was, with the service's evidence cache and an evidence part in place.
 func TestExpirySavesOnlyChanges(t *testing.T) {
 	t.Parallel()
-	s := watch.LiveStore{Dir: t.TempDir()}
+	s := watch.LiveStore{Dir: t.TempDir(), Cache: watch.NewEvidenceCache()}
 	if err := s.Update(func(d *watch.LiveData) error {
+		d.Compass = []watch.Entry{{Kind: watch.KindMessage, Text: "kept goal", Time: time.Now(), Vecs: [][]float32{{1, 0}}}}
 		d.Clients["gone"] = watch.Client{Client: "claude"}
 		d.Misses = append(d.Misses, watch.Miss{Plan: "recent", Time: time.Now()})
 		return nil

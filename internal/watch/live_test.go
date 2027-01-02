@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -8,13 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -268,9 +272,12 @@ func TestAtomicLiveStore(t *testing.T) {
 		t.Fatal("limit lost previous state")
 	}
 	s.Limit = 0
-	if e = s.Update(func(d *LiveData) error { d.Schema = 99; return nil }); e != nil {
+	m, e := s.readManifest()
+	if e != nil {
 		t.Fatal(e)
 	}
+	d.Schema = 99
+	writeSegment(t, filepath.Join(s.Dir, m.state), d)
 	manifest, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
 	if e = s.Update(func(*LiveData) error { t.Fatal("unknown schema reached edit"); return nil }); e == nil {
 		t.Fatal("unknown schema accepted")
@@ -280,6 +287,24 @@ func TestAtomicLiveStore(t *testing.T) {
 		t.Fatal("replaced unknown schema")
 	}
 }
+
+// writeSegment writes d as one segment file at path, as it is, schema included.
+func writeSegment(t *testing.T, path string, d LiveData) {
+	t.Helper()
+	f, e := os.Create(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	bw := bufio.NewWriter(f)
+	if e = encodeSegment(flushedAt{f, bw}, bw, d); e == nil {
+		e = bw.Flush()
+	}
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestLiveRetention(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -1319,13 +1344,20 @@ func sameVectors(t *testing.T, d LiveData, want [][][]float32) {
 		}
 	}
 }
+
+// evidenceName gives the evidence segment that s's manifest names.
+func evidenceName(t *testing.T, s LiveStore) string {
+	t.Helper()
+	m, e := s.readManifest()
+	if e != nil || m.evidence == "" {
+		t.Fatalf("no evidence segment: %+v %v", m, e)
+	}
+	return m.evidence
+}
+
 func segmentJSONText(t *testing.T, s LiveStore) string {
 	t.Helper()
-	name, e := os.ReadFile(filepath.Join(s.Dir, "current"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	b, e := os.ReadFile(filepath.Join(s.Dir, string(name)))
+	b, e := os.ReadFile(filepath.Join(s.Dir, evidenceName(t, s)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1386,8 +1418,7 @@ func TestSegmentKeepsGoalVectorsAsRawBytes(t *testing.T) {
 		t.Fatalf("uneven vectors were saved: %v", e)
 	}
 	// The vector block is little-endian float32 in compass order: 0.6 is 0x3f19999a.
-	name, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
-	path := filepath.Join(s.Dir, string(name))
+	path := filepath.Join(s.Dir, evidenceName(t, s))
 	b, _ := os.ReadFile(path)
 	block := b[len(b)-4*3*3:]
 	if !bytes.Equal(block[:4], []byte{0x9a, 0x99, 0x19, 0x3f}) {
@@ -1458,9 +1489,14 @@ func TestRecoveryRecordsInOneTransaction(t *testing.T) {
 		t.Fatal(e)
 	}
 	before, _ := s.Read()
+	generation := manifestOf(t, s)
 	refused := errors.New("record failed")
 	if e := s.Recover(time.Now(), func(*LiveData) error { return refused }); !errors.Is(e, refused) {
 		t.Fatalf("got %v", e)
+	}
+	// AT7 (AC23): a refused recovery keeps the generation.
+	if manifestOf(t, s) != generation {
+		t.Fatal("a refused recovery replaced the generation")
 	}
 	after, _ := s.Read()
 	if s.Paused() == "" || after.Incomplete != before.Incomplete || len(after.Trail) != len(before.Trail) {
@@ -1472,6 +1508,10 @@ func TestRecoveryRecordsInOneTransaction(t *testing.T) {
 	tracked.Trace = func(Timing) { n++ }
 	if e := tracked.Recover(time.Now(), func(d *LiveData) error { d.Counts["recorded"]++; return nil }); e != nil {
 		t.Fatal(e)
+	}
+	// The recovery's version change and its session ends land in one generation, across both parts.
+	if m := manifestOf(t, s); m.state == generation.state || m.evidence == generation.evidence {
+		t.Fatalf("recovery did not publish both parts: %+v", m)
 	}
 	first, _ := s.Read()
 	if n != 1 || s.Paused() != "" || first.Counts["recorded"] != 1 || len(first.Trail) != 2 || first.Trail[1].Rebuilt || !first.Clients["a"].Opened.IsZero() {
@@ -1545,4 +1585,679 @@ func TestRunningSendLeavesNoMark(t *testing.T) {
 			t.Errorf("%s: %d marks", status, len(d.Suppressed))
 		}
 	}
+}
+
+// storeParts builds a schema 3 store whose evidence holds message goals, trail entries and an AC version,
+// each with distinct vectors, and whose state holds follower places, claims and clients.
+func storeParts(t *testing.T, s LiveStore) {
+	t.Helper()
+	at := time.Now().Truncate(time.Second)
+	vec := func(x float32) [][]float32 { return [][]float32{{x, 1 - x, 0.5}} }
+	if e := s.Update(func(d *LiveData) error {
+		d.Info = embed.Pinned.Info
+		d.Compass = []Entry{{Kind: KindMessage, Repo: fixedWork, Session: "s1", Time: at, Text: "goal one", Hash: "g1", Vecs: vec(0.1)},
+			{Kind: KindMessage, Repo: fixedWork, Session: "s1", Time: at, Text: "goal two", Hash: "g2", Vecs: vec(0.2)}}
+		d.TrailEntries = []Entry{{Kind: KindIdea, Repo: fixedWork, Idea: "IE1", Time: at, Text: "idea", Hash: "i1", Vecs: vec(0.3)},
+			{Kind: KindAgent, Repo: fixedWork, Session: "s2", Time: at, Text: "agent", Hash: "a1", Vecs: vec(0.4)}}
+		d.Trail = []Version{{AC: fixedWork + "/gavel/ac1-x.md", Repo: fixedWork, Writer: fixedWork, Time: at, Text: "plan", Rebuilt: true}}
+		d.Follow["t1"] = FollowPoint{Offset: 10}
+		d.Claims["c1"] = at
+		d.Clients["a"] = Client{Repo: fixedWork, Client: "codex"}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func manifestOf(t *testing.T, s LiveStore) manifest {
+	t.Helper()
+	m, e := s.readManifest()
+	if e != nil {
+		t.Fatal(e)
+	}
+	return m
+}
+
+// segments lists the folder's segment files.
+func segments(t *testing.T, dir string) []string {
+	t.Helper()
+	files, e := os.ReadDir(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var out []string
+	for _, f := range files {
+		if strings.HasPrefix(f.Name(), "segment-") {
+			out = append(out, f.Name())
+		}
+	}
+	return out
+}
+
+// sameAsDisk fails unless d's evidence and its follower places equal what a new store value reads.
+func sameAsDisk(t *testing.T, dir string, d LiveData) {
+	t.Helper()
+	disk, e := LiveStore{Dir: dir}.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if encoded(t, d) != encoded(t, disk) {
+		t.Fatal("the read differs from the disk")
+	}
+}
+
+// encoded gives d's evidence, follower places, claims and clients as JSON. The encoding ignores monotonic
+// clock readings and location identity, which a disk read cannot keep.
+func encoded(t *testing.T, d LiveData) string {
+	t.Helper()
+	b, e := json.Marshal([]any{evidenceOf(&d), d.Follow, d.Claims, d.Clients})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(b)
+}
+
+// The comparison names every field of the evidence types, and a change to any one field counts.
+func TestEvidenceComparisonCoversEveryField(t *testing.T) {
+	t.Parallel()
+	if n := reflect.TypeFor[Entry]().NumField(); n != entryFields {
+		t.Fatalf("Entry has %d fields; sameEntry compares %d", n, entryFields)
+	}
+	if n := reflect.TypeFor[Version]().NumField(); n != versionFields {
+		t.Fatalf("Version has %d fields; sameVersion compares %d", n, versionFields)
+	}
+	perturb := func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			v.SetString("changed")
+		case reflect.Bool:
+			v.SetBool(true)
+		case reflect.Uint64:
+			v.SetUint(1)
+		case reflect.Slice:
+			v.Set(reflect.ValueOf([][]float32{{1}}))
+		case reflect.Struct:
+			if v.Type() == reflect.TypeFor[time.Time]() {
+				v.Set(reflect.ValueOf(time.Unix(1, 0)))
+			} else {
+				v.Field(0).SetString("changed")
+			}
+		default:
+			t.Fatalf("no change for kind %s", v.Kind())
+		}
+	}
+	for i := range entryFields {
+		var x, y Entry
+		perturb(reflect.ValueOf(&y).Elem().Field(i))
+		if sameEntry(&x, &y) {
+			t.Errorf("sameEntry misses Entry.%s", reflect.TypeFor[Entry]().Field(i).Name)
+		}
+	}
+	for i := range versionFields {
+		var x, y Version
+		perturb(reflect.ValueOf(&y).Elem().Field(i))
+		if sameVersion(&x, &y) {
+			t.Errorf("sameVersion misses Version.%s", reflect.TypeFor[Version]().Field(i).Name)
+		}
+	}
+}
+
+// AT1: a follower checkpoint saves a new state segment and writes no evidence; an expiry with nothing to
+// expire, on a warm cache, writes no segment and decodes no evidence.
+func TestCheckpointWritesNoEvidence(t *testing.T) {
+	t.Parallel()
+	cache := NewEvidenceCache()
+	s := LiveStore{Dir: t.TempDir(), Cache: cache}
+	storeParts(t, s)
+	before := manifestOf(t, s)
+	info, e := os.Stat(filepath.Join(s.Dir, before.evidence))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 20}; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	after := manifestOf(t, s)
+	again, e := os.Stat(filepath.Join(s.Dir, after.evidence))
+	if e != nil || after.state == before.state || after.evidence != before.evidence || !os.SameFile(info, again) ||
+		!again.ModTime().Equal(info.ModTime()) || len(segments(t, s.Dir)) != 2 {
+		t.Fatalf("a checkpoint wrote evidence: %+v -> %+v", before, after)
+	}
+	if d, e := (LiveStore{Dir: s.Dir}).Read(); e != nil || d.Follow["t1"].Offset != 20 || len(d.Compass) != 2 {
+		t.Fatalf("the checkpoint did not read back: %v", e)
+	}
+	unchanged := errors.New("unchanged")
+	current, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
+	decodes := cache.decodes
+	if e = s.Update(func(d *LiveData) error {
+		if !d.Expire(time.Now()) {
+			return unchanged
+		}
+		return nil
+	}); !errors.Is(e, unchanged) {
+		t.Fatalf("expiry: %v", e)
+	}
+	now, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
+	if string(now) != string(current) || !slices.Equal(segments(t, s.Dir), []string{after.state, after.evidence}) &&
+		!slices.Equal(segments(t, s.Dir), []string{after.evidence, after.state}) || cache.decodes != decodes {
+		t.Fatal("an expiry with nothing to expire wrote a segment or decoded evidence")
+	}
+}
+
+// AT2: each evidence change saves a new evidence segment, and a new store value reads it back.
+func TestEachEvidenceChangeSavesEvidence(t *testing.T) {
+	t.Parallel()
+	s := LiveStore{Dir: t.TempDir(), Cache: NewEvidenceCache()}
+	storeParts(t, s)
+	for name, change := range map[string]func(*LiveData){
+		"add a goal": func(d *LiveData) {
+			// time.Now carries a monotonic clock reading, which a disk read cannot give.
+			d.Compass = append(d.Compass, Entry{Kind: KindMessage, Text: "goal three", Hash: "g3", Time: time.Now(),
+				Vecs: [][]float32{{1, 1, 1}}})
+		},
+		"delete a trail entry": func(d *LiveData) { d.TrailEntries = d.TrailEntries[:1] },
+		"add an AC version":    func(d *LiveData) { d.Trail = append(d.Trail, Version{AC: "/work/gavel/ac2-y.md", Text: "next"}) },
+		"change the model":     func(d *LiveData) { d.Info.Revision = "other" },
+		// JSON turns each invalid byte into U+FFFD, files an idea with the trail entries, and gives a goal
+		// with no vectors nil; a warm read must match.
+		"add goals a disk read changes": func(d *LiveData) {
+			d.Compass = append(d.Compass, Entry{Kind: KindMessage, Text: "bad \xff\xfe bytes", Hash: "bad", Vecs: [][]float32{}},
+				Entry{Kind: KindIdea, Idea: "IE9", Text: "filed as a goal", Hash: "i9"})
+		},
+		"replace a vector": func(d *LiveData) { d.Compass[0].Vecs[0] = []float32{0.7, 0.7, 0.7} },
+		"edit one float":   func(d *LiveData) { d.Compass[1].Vecs[0][2] = 0.25 },
+	} {
+		before := manifestOf(t, s)
+		var want LiveData
+		if e := s.Update(func(d *LiveData) error { change(d); want = *d; return nil }); e != nil {
+			t.Fatalf("%s: %v", name, e)
+		}
+		after := manifestOf(t, s)
+		if after.evidence == before.evidence {
+			t.Fatalf("%s: no new evidence segment", name)
+		}
+		for _, n := range []string{after.state, after.evidence} {
+			if !regexp.MustCompile(`^segment-[0-9a-f]{32}$`).MatchString(n) {
+				t.Fatalf("%s: segment name %s is not 128-bit random", name, n)
+			}
+		}
+		if name != "add goals a disk read changes" {
+			sameAsDisk(t, s.Dir, want)
+		}
+		// The write stored its own copy, as a disk read gives it, so a warm read decodes nothing and equals a
+		// cold read exactly.
+		decodes := s.Cache.decodes
+		warm, e := s.Read()
+		if e != nil || s.Cache.decodes != decodes {
+			t.Fatalf("%s: the warm read decoded evidence: %v", name, e)
+		}
+		cold, e := LiveStore{Dir: s.Dir}.Read()
+		if e != nil || !reflect.DeepEqual(evidenceOf(&warm), evidenceOf(&cold)) {
+			t.Fatalf("%s: a warm read differs from a cold one", name)
+		}
+	}
+}
+
+// AT3: the cache shares nothing and decodes once.
+func TestEvidenceCacheSharesNothing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	storeParts(t, LiveStore{Dir: dir})
+	// Traced and untraced copies share one cache and decode once.
+	cache := NewEvidenceCache()
+	s := LiveStore{Dir: dir, Cache: cache}
+	traced := s
+	traced.Trace = func(Timing) {}
+	for _, store := range []LiveStore{s, traced, s} {
+		if _, e := store.Read(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if cache.decodes != 1 {
+		t.Fatalf("%d decodes", cache.decodes)
+	}
+	// Concurrent cold reads decode at most once, and each gets equal data.
+	cold := LiveStore{Dir: dir, Cache: NewEvidenceCache()}
+	got := make([]LiveData, 8)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Go(func() {
+			var e error
+			if got[i], e = cold.Read(); e != nil {
+				t.Error(e)
+			}
+		})
+	}
+	wg.Wait()
+	for _, d := range got {
+		if !evidenceOf(&d).equal(evidenceOf(&got[0])) {
+			t.Fatal("concurrent reads differ")
+		}
+	}
+	if cold.Cache.decodes != 1 {
+		t.Fatalf("%d concurrent decodes", cold.Cache.decodes)
+	}
+	// The client reload, from a cold cache, opens no evidence segment.
+	m := manifestOf(t, s)
+	evPath := filepath.Join(dir, m.evidence)
+	if e := os.Rename(evPath, evPath+".aside"); e != nil {
+		t.Fatal(e)
+	}
+	reload := LiveStore{Dir: dir, Cache: NewEvidenceCache()}
+	if d, e := reload.ReadState(); e != nil || d.Clients["a"].Client != "codex" || len(d.Compass) != 0 || reload.Cache.decodes != 0 {
+		t.Fatalf("state read: %v", e)
+	}
+	if _, e := reload.Read(); e == nil {
+		t.Fatal("the missing evidence segment was not needed")
+	}
+	// A warm cache does not hide a missing evidence file from a write.
+	if e := s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 12}; return nil }); e == nil ||
+		manifestOf(t, s) != m {
+		t.Fatal("a write published a generation whose evidence file is missing")
+	}
+	if e := os.Rename(evPath+".aside", evPath); e != nil {
+		t.Fatal(e)
+	}
+	// A failed transaction that deleted entries and edited a float leaves the next read equal to the disk.
+	refused := errors.New("refused")
+	if e := s.Update(func(d *LiveData) error {
+		d.Compass = d.Compass[:1]
+		d.Compass[0].Vecs[0][0] = 9
+		return refused
+	}); !errors.Is(e, refused) {
+		t.Fatal(e)
+	}
+	next, e := s.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	sameAsDisk(t, dir, next)
+	// Changing an earlier read, or the slices a committed write passed in, leaves later reads unchanged.
+	next.Compass[0].Vecs[0][0] = 9
+	next.Compass = next.Compass[:1]
+	mine := []Entry{{Kind: KindMessage, Text: "mine", Hash: "m", Vecs: [][]float32{{0.9, 0.1, 0}}}}
+	if e = s.Update(func(d *LiveData) error { d.Compass = mine; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	mine[0].Vecs[0][0] = 5
+	mine[0].Text = "changed"
+	later, e := s.Read()
+	if e != nil || later.Compass[0].Text != "mine" || later.Compass[0].Vecs[0][0] != 0.9 {
+		t.Fatal("a caller's change reached the cache")
+	}
+	sameAsDisk(t, dir, later)
+	// A read held across a write that deletes entries and edits a float in place keeps its contents.
+	held, _ := s.Read()
+	want := evidenceOf(&held).clone()
+	if e = s.Update(func(d *LiveData) error {
+		d.Compass[0].Vecs[0][1] = 7
+		d.TrailEntries = d.TrailEntries[:0]
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if !evidenceOf(&held).equal(want) {
+		t.Fatal("a held read changed")
+	}
+	// A write by a second store value, with its own cache, is seen by the first value's next read.
+	other := LiveStore{Dir: dir, Cache: NewEvidenceCache()}
+	if e = other.Update(func(d *LiveData) error { d.Compass[0].Text = "from another process"; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if d, e := s.Read(); e != nil || d.Compass[0].Text != "from another process" {
+		t.Fatal("the first value missed another value's write")
+	}
+	// A later write that reuses a retired evidence name is another file, and the cache misses it.
+	warm := manifestOf(t, s)
+	if e = other.Update(func(d *LiveData) error { d.Compass[0].Text = "under a reused name"; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	fresh := manifestOf(t, s)
+	if e = os.Rename(filepath.Join(dir, fresh.evidence), filepath.Join(dir, warm.evidence)); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(dir, "current"), []byte(fresh.state+"\n"+warm.evidence+"\n"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	if d, e := s.Read(); e != nil || d.Compass[0].Text != "under a reused name" {
+		t.Fatal("the cache served a retired file under a reused name")
+	}
+}
+
+// legacyStore writes a schema 2 store by hand, sharing no code with the store's codec: one segment that holds
+// both parts, its goals and trail entries in one JSON list with their vectors left out, then the raw vectors.
+func legacyStore(t *testing.T, dir string) LiveData {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Second)
+	vec := func(x float32) [][]float32 { return [][]float32{{x, 1 - x, 0.5}} }
+	want := freshLive()
+	want.Info = embed.Pinned.Info
+	want.Compass = []Entry{{Kind: KindMessage, Repo: fixedWork, Session: "s1", Time: at, Text: "goal one", Hash: "g1", Vecs: vec(0.1)},
+		{Kind: KindMessage, Repo: fixedWork, Session: "s1", Time: at, Text: "goal two", Hash: "g2", Vecs: vec(0.2)}}
+	want.TrailEntries = []Entry{{Kind: KindIdea, Repo: fixedWork, Idea: "IE1", Time: at, Text: "idea", Hash: "i1", Vecs: vec(0.3)},
+		{Kind: KindAgent, Repo: fixedWork, Session: "s2", Time: at, Text: "agent", Hash: "a1", Vecs: vec(0.4)}}
+	want.Trail = []Version{{AC: fixedWork + "/gavel/ac1-x.md", Repo: fixedWork, Writer: fixedWork, Time: at, Text: "plan", Rebuilt: true}}
+	want.Follow["t1"] = FollowPoint{Offset: 10}
+	want.Claims["c1"] = at
+	want.Clients["a"] = Client{Repo: fixedWork, Client: "codex"}
+	want.Counts["calls"] = 3
+	want.Stops[StopID("a", at)] = LiveStop{Repo: fixedWork, Session: "a", Opened: at}
+	want.Notices["W-1"] = Notice{ID: "W-1", Repo: fixedWork, GoalRepo: fixedWork, Opened: at, TurnStatus: "delivered"}
+	want.Suppressed["k"] = Suppression{Repo: fixedWork, GoalRepo: fixedWork, Until: at}
+	want.ReplyKeys["r"] = true
+	want.SourcePaths["p"] = "/work/t.jsonl"
+	want.Positions["p"] = 42
+	want.Misses = []Miss{{Plan: "plan", Repo: fixedWork, Time: at}}
+	want.Sources = []string{fixedWork}
+	want.Incomplete = "waiting"
+	all := append(slices.Clone(want.Compass), want.TrailEntries...)
+	var windows []int
+	var raw []byte
+	for i := range all {
+		windows = append(windows, len(all[i].Vecs))
+		for _, v := range all[i].Vecs {
+			for _, x := range v {
+				raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(x))
+			}
+		}
+		all[i].Vecs = nil
+	}
+	// Every stored field under its schema 2 name, with the goals in one list and the vector layout.
+	doc, e := json.Marshal(map[string]any{"Schema": 2, "ReplyKeys": want.ReplyKeys, "Suppressed": want.Suppressed,
+		"Sources": want.Sources, "Compass": all, "Trail": want.Trail, "Info": want.Info,
+		"SourcePaths": want.SourcePaths, "SourceDirs": want.SourceDirs, "SourceTurns": want.SourceTurns,
+		"SourceHashes": want.SourceHashes, "Positions": want.Positions, "Clients": want.Clients,
+		"Follow": want.Follow, "Claims": want.Claims, "Stops": want.Stops, "Notices": want.Notices,
+		"Counts": want.Counts, "Misses": want.Misses, "Catchup": want.Catchup, "Incomplete": want.Incomplete,
+		"Windows": windows, "Length": 3, "Sum": crc32.Checksum(raw, crc32.MakeTable(crc32.Castagnoli))})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var gz bytes.Buffer
+	z := gzip.NewWriter(&gz)
+	z.Write(doc)
+	z.Close()
+	b := binary.LittleEndian.AppendUint64([]byte("recue-seg1"), uint64(gz.Len()))
+	b = append(append(b, gz.Bytes()...), raw...)
+	if e = os.MkdirAll(dir, 0o700); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(dir, "segment-legacy"), b, 0o600); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(dir, "current"), []byte("segment-legacy"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	return want
+}
+
+// AT4: a schema 2 store migrates whole on its first write; a write that fails before the switch leaves it
+// readable, and the next write migrates it.
+func TestLegacyStoreMigrates(t *testing.T) {
+	t.Parallel()
+	s := LiveStore{Dir: t.TempDir(), Cache: NewEvidenceCache()}
+	want := legacyStore(t, s.Dir)
+	// A crash's leftovers and a write that fails before the switch leave the legacy segment readable.
+	if e := os.WriteFile(filepath.Join(s.Dir, "segment-staged"), []byte("partial"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	s.Limit = 9000
+	if e := s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 11}; return nil }); e == nil {
+		t.Fatal("the failing write succeeded")
+	}
+	if d, e := (LiveStore{Dir: s.Dir}).Read(); e != nil || d.Follow["t1"].Offset != 10 {
+		t.Fatalf("the legacy store is not readable: %v", e)
+	}
+	s.Limit = 0
+	if e := s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 11}; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	m := manifestOf(t, s)
+	if m.legacy != "" || m.state == "" || m.evidence == "" || len(segments(t, s.Dir)) != 2 {
+		t.Fatalf("not migrated: %+v %v", m, segments(t, s.Dir))
+	}
+	d, e := LiveStore{Dir: s.Dir}.Read()
+	if e != nil {
+		t.Fatal(e)
+	}
+	want.Follow["t1"] = FollowPoint{Offset: 11}
+	want.Schema = schema
+	whole := func(x LiveData) string {
+		b, e := json.Marshal(x)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(b)
+	}
+	if whole(d) != whole(want) {
+		t.Fatalf("the migrated record differs:\n%s\n%s", whole(d), whole(want))
+	}
+	if encoded(t, d) != encoded(t, want) || d.Schema != schema {
+		t.Fatalf("the migrated store differs from the legacy one by more than the one change:\n%s\n%s",
+			encoded(t, d), encoded(t, want))
+	}
+}
+
+// pairSize gives the bytes of the two segments the manifest names.
+func pairSize(t *testing.T, s LiveStore) int64 {
+	t.Helper()
+	m := manifestOf(t, s)
+	var n int64
+	for _, name := range []string{m.state, m.evidence} {
+		i, e := os.Stat(filepath.Join(s.Dir, name))
+		if e != nil {
+			t.Fatal(e)
+		}
+		n += i.Size()
+	}
+	return n
+}
+
+// stagePair puts into s's folder, under new names, a pair whose state and evidence both differ from s's,
+// as a write that changed both parts would stage it.
+func stagePair(t *testing.T, s LiveStore) manifest {
+	t.Helper()
+	src := LiveStore{Dir: t.TempDir()}
+	storeParts(t, src)
+	if e := src.Update(func(d *LiveData) error {
+		d.Follow["t1"] = FollowPoint{Offset: 99}
+		d.Compass[0].Text = "staged"
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	m := manifestOf(t, src)
+	out := manifest{state: "segment-newstate", evidence: "segment-newevidence"}
+	for from, to := range map[string]string{m.state: out.state, m.evidence: out.evidence} {
+		b, e := os.ReadFile(filepath.Join(src.Dir, from))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(s.Dir, to), b, 0o600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return out
+}
+
+// readsPair fails unless a new store value reads the whole pair with follower place offset and first goal text.
+func readsPair(t *testing.T, dir string, offset int64, text string) {
+	t.Helper()
+	d, e := LiveStore{Dir: dir}.Read()
+	if e != nil || d.Follow["t1"].Offset != offset || len(d.Compass) != 2 || d.Compass[0].Text != text {
+		t.Fatalf("not the whole pair (%d, %q): %v", offset, text, e)
+	}
+}
+
+// AT5: a crash on either side of the manifest switch, near the cap, leaves a complete generation, and the
+// next write succeeds and removes only unnamed segments.
+func TestCrashAroundTheSwitchNearTheCap(t *testing.T) {
+	t.Parallel()
+	for _, after := range []bool{false, true} {
+		s := LiveStore{Dir: t.TempDir()}
+		storeParts(t, s)
+		old := manifestOf(t, s)
+		p := pairSize(t, s)
+		// One more generation fits, but not a third pair.
+		s.Limit = 2*p + 8192 + 4096 + 4096
+		for _, f := range []string{"paused", "pause.lock", "timings"} {
+			if e := os.WriteFile(filepath.Join(s.Dir, f), []byte("kept"), 0o600); e != nil {
+				t.Fatal(e)
+			}
+		}
+		for _, f := range []string{"events/e1", "turns/r1"} {
+			writeFile(t, filepath.Join(s.Dir, f), "kept")
+		}
+		staged := stagePair(t, s)
+		if e := os.WriteFile(filepath.Join(s.Dir, "next"), []byte(staged.state+"\n"+staged.evidence+"\n"), 0o600); e != nil {
+			t.Fatal(e)
+		}
+		want := old
+		if after {
+			// The rename landed, and the folder sync did not run.
+			if e := os.Rename(filepath.Join(s.Dir, "next"), filepath.Join(s.Dir, "current")); e != nil {
+				t.Fatal(e)
+			}
+			want = staged
+			// A retry whose first folder sync fails returns an error and keeps both pairs.
+			failing := s
+			failing.syncFolder = func(string) error { return errors.New("sync failed") }
+			if e := failing.Update(func(*LiveData) error { return nil }); e == nil {
+				t.Fatal("a failed folder sync was ignored")
+			}
+			if len(segments(t, s.Dir)) != 4 {
+				t.Fatalf("a failed sync removed a pair: %v", segments(t, s.Dir))
+			}
+		}
+		if m := manifestOf(t, s); m != want {
+			t.Fatalf("after=%v: reads %+v", after, m)
+		}
+		if after {
+			readsPair(t, s.Dir, 99, "staged")
+		} else {
+			readsPair(t, s.Dir, 10, "goal one")
+		}
+		// The next write changes both parts.
+		if e := s.Update(func(d *LiveData) error {
+			d.Follow["t1"] = FollowPoint{Offset: 30}
+			d.Compass[0].Text = "changed"
+			return nil
+		}); e != nil {
+			t.Fatalf("after=%v: the next write failed: %v", after, e)
+		}
+		m := manifestOf(t, s)
+		if got := segments(t, s.Dir); len(got) != 2 || !slices.Contains(got, m.state) || !slices.Contains(got, m.evidence) {
+			t.Fatalf("after=%v: segments %v", after, got)
+		}
+		for _, f := range []string{"paused", "pause.lock", "timings", "events/e1", "turns/r1", "lock"} {
+			if _, e := os.Stat(filepath.Join(s.Dir, f)); e != nil {
+				t.Fatalf("after=%v: %s was removed", after, f)
+			}
+		}
+	}
+	// The writer syncs the folder after the switch and before it removes the old pair, and reports a failed
+	// sync there.
+	s := LiveStore{Dir: t.TempDir()}
+	storeParts(t, s)
+	old := manifestOf(t, s)
+	calls := 0
+	s.syncFolder = func(dir string) error {
+		if calls++; calls == 2 {
+			m := manifestOf(t, LiveStore{Dir: dir})
+			if m.state == old.state || m.evidence == old.evidence || len(segments(t, dir)) != 4 {
+				t.Errorf("at the second sync: manifest %+v, segments %v", m, segments(t, dir))
+			}
+			return errors.New("sync failed")
+		}
+		return syncDir(dir)
+	}
+	if e := s.Update(func(d *LiveData) error {
+		d.Follow["t1"] = FollowPoint{Offset: 50}
+		d.Compass[0].Text = "both parts"
+		return nil
+	}); e == nil || calls != 2 {
+		t.Fatalf("the folder sync after the switch was skipped or ignored: %v, %d syncs", e, calls)
+	}
+	for _, name := range []string{old.state, old.evidence} {
+		if _, e := os.Stat(filepath.Join(s.Dir, name)); e != nil {
+			t.Fatalf("the failed sync removed %s", name)
+		}
+	}
+	readsPair(t, s.Dir, 50, "both parts")
+}
+
+// AT6: the byte limit counts both parts.
+func TestByteLimitCountsBothParts(t *testing.T) {
+	t.Parallel()
+	build := func(t *testing.T) (LiveStore, int64, int64) {
+		s := LiveStore{Dir: t.TempDir()}
+		storeParts(t, s)
+		// A large evidence part, in raw vectors, and a smaller but sizable state part, so each part fits the cap
+		// alone where the test needs it to.
+		if e := s.Update(func(d *LiveData) error {
+			for i := range 3000 {
+				d.Counts[fmt.Sprintf("count-%d", i)] = i
+			}
+			big := make([][]float32, 10000)
+			for i := range big {
+				big[i] = []float32{float32(i%977) / 977, float32(i%13) / 13, 0.5}
+			}
+			d.Compass = append(d.Compass, Entry{Kind: KindMessage, Text: "big", Hash: "b", Vecs: big})
+			return nil
+		}); e != nil {
+			t.Fatal(e)
+		}
+		m := manifestOf(t, s)
+		st, _ := os.Stat(filepath.Join(s.Dir, m.state))
+		ev, _ := os.Stat(filepath.Join(s.Dir, m.evidence))
+		if st.Size() < 2*4096 || ev.Size() < 4*st.Size() {
+			t.Fatalf("fixture parts are %d and %d bytes", st.Size(), ev.Size())
+		}
+		return s, st.Size(), ev.Size()
+	}
+	previous := func(t *testing.T, s LiveStore, want string) {
+		t.Helper()
+		if m, _ := s.readManifest(); m.state != want {
+			t.Fatal("the failed write replaced the generation")
+		}
+		if _, e := (LiveStore{Dir: s.Dir}).Read(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Run("a state-only write near the cap", func(t *testing.T) {
+		s, st, ev := build(t)
+		s.Limit = 2*(st+ev+512) + 8192
+		if e := s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 40}; return nil }); e != nil {
+			t.Fatal(e)
+		}
+	})
+	t.Run("parts that fit alone but not together", func(t *testing.T) {
+		s, st, ev := build(t)
+		before := manifestOf(t, s).state
+		s.Limit = 2*(ev+st/2) + 8192
+		if e := s.Update(func(d *LiveData) error { d.Compass[0].Text = "changed"; return nil }); e == nil {
+			t.Fatal("the sum of the parts passed the cap")
+		}
+		previous(t, s, before)
+		// Reused evidence counts too.
+		if e := s.Update(func(d *LiveData) error { d.Follow["t1"] = FollowPoint{Offset: 41}; return nil }); e == nil {
+			t.Fatal("a state-only write did not count the reused evidence")
+		}
+		previous(t, s, before)
+	})
+	t.Run("staged files and other files pass the limit", func(t *testing.T) {
+		s, st, ev := build(t)
+		before := manifestOf(t, s).state
+		s.Limit = 2*(st+ev+512) + 8192
+		if e := os.WriteFile(filepath.Join(s.Dir, "other"), make([]byte, int(st+ev)), 0o600); e != nil {
+			t.Fatal(e)
+		}
+		if e := s.Update(func(d *LiveData) error { d.Compass[0].Text = "changed"; return nil }); e == nil {
+			t.Fatal("the folder's files passed the limit")
+		}
+		if e := s.Pause("work", errors.New("full")); e != nil || s.Paused() == "" {
+			t.Fatalf("no pause: %v", e)
+		}
+		previous(t, s, before)
+	})
 }
