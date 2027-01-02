@@ -93,20 +93,20 @@ func (d LiveData) CompletedTurn(sig Signal) *Entry {
 
 // TurnMatches uses the completed conversation for trail and, at a plan stop,
 // the plan for compass and effective plan-file wordings. Rank the union once.
-func (d LiveData) TurnMatches(root string, turn Version, plan *Version, scope Scope, emb embed.Embedder) ([]Scored, error) {
+func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embed.Embedder) ([]Scored, error) {
 	type ranked struct {
 		Scored
 		exact bool
 	}
 	var results []ranked
-	tree, err := os.OpenRoot(root)
+	tree, err := os.OpenRoot("/")
 	if err != nil {
 		return nil, err
 	}
 	defer tree.Close()
 	paths := map[string]bool{}
 	validPath := func(p string) bool {
-		if scope.AllRoot != "" && filepath.IsAbs(p) {
+		if filepath.IsAbs(p) {
 			p = strings.TrimPrefix(p, "/")
 		}
 		if !filepath.IsLocal(p) {

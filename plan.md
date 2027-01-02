@@ -48,6 +48,17 @@ Highest IE number used: 15
   the result. Revisit when `recue log` and reported misses show repeated wrong notes,
   missed connections, or calls that find nothing.
 
+- IE12: Follow-ups from making observation on or off, with no choice of folders.
+  - `TestInstallerBootstrap` can blame an unknown answer if the test stalls 30 s while
+    the idle service exits. Keep a client connected through the PID check.
+  - No command-level test turns observation off while a backtest reads transcripts or
+    plan sources. A package test covers the stop before each transcript.
+  - A write to the saved choice during a judge call withholds the note, but the call
+    has already been made and counts toward the daily cap.
+  - When Claude Code refuses both the new entry and the older one, neither is left.
+    Install says so, and a rerun adds it.
+  - Cost: keep the daily cap at 30 calls. Raise it only if `recue log` shows daily-cap
+    refusals in normal use.
 ### Open
 
 - IE10: Guide ongoing tuning by one question: what did one session learn that
@@ -62,28 +73,6 @@ Highest IE number used: 15
   - Test: one ordinary Codex session started in the `recue` checkout. It passes when
     `recue` shows a useful, cited finding from another session inside Codex before
     the user approves the plan, without the user asking for a review or relaying it.
-
-- IE12: Finish the session watcher: observation is on or off, with no choice of folders.
-  Treat each Claude Code or Codex session as the unit, keyed by its session ID.
-  - Scope: read and keep every interactive session on the Mac, wherever it started
-    or works. No folder limits what recue reads or keeps. Drop the "all repositories
-    under a folder" scope shape and the install choice of folders. The saved `all`
-    choice covers this on upgrade. Settle what a saved folder list becomes, since to
-    widen it silently would read sessions that the user never granted.
-  - Left open when sessions began to start recue without hooks:
-    - A scope file written by hand with no root, plus a changed `RECUE_ROOT`, can give
-      two services. Dropping the choice of folders ends this.
-    - The retired `recue hook` takes 1 s when a client leaves its input open. Remove the
-      command once no settings file calls it.
-    - When Claude Code refuses both the new entry and the older one, neither is left.
-      Install says so, and a rerun adds it.
-  - Cost: keep the daily cap at 30 calls. A replay of busier past work suggests about
-    90 question turns a day. Raise the cap only if `recue log` shows daily-cap refusals
-    in normal use.
-  - Docs: at the final documentation pass, rewrite `arch.md`'s design section as two
-    indexes (trail and compass), two triggers (a new or changed plan, and an agent turn
-    that ends with a question), shared IDs then similarity, one capped judge call, and
-    delivery through each session's inbox.
 
 - IE14: Close the follower's open gaps.
   - Repeat judging: the live turn path has no already-offered check, so a later turn

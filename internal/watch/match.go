@@ -30,7 +30,7 @@ type Version struct {
 	ToolID       string      `json:",omitempty"`
 	Model        embed.Info  `json:",omitzero"`
 	Vectors      [][]float32 `json:",omitempty"`
-	AC           string      // the AC's path under the root
+	AC           string      // the AC's absolute path
 	Repo         string
 	Session      string
 	Writer       string    // the source of the session that wrote it

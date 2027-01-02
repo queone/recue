@@ -32,7 +32,7 @@ func TestIndexFromOlderRuntimeIsRebuilt(t *testing.T) {
 	old := [][]float32{{1, 0}}
 	err := s.Update(func(d *LiveData) error {
 		d.Info = older
-		d.Compass = []Entry{{Text: "Ask before removing the preview.", Vecs: old}, {Text: "Keep the cache.", Vecs: old}}
+		d.Compass = []Entry{{Kind: KindMessage, Text: "Ask before removing the preview.", Vecs: old}, {Kind: KindMessage, Text: "Keep the cache.", Vecs: old}}
 		d.Trail = []Version{{AC: "gavel/ac1.md", Repo: "a", Writer: "a", Text: "the plan", Rebuilt: true,
 			Model: older, Vectors: old}}
 		return nil
@@ -42,7 +42,7 @@ func TestIndexFromOlderRuntimeIsRebuilt(t *testing.T) {
 	}
 	d, err := s.Read()
 	if err != nil || d.Info != older || len(d.Compass) != 2 || len(d.Trail) != 1 {
-		t.Fatalf("old index did not load: %v %+v", err, d.Info)
+		t.Fatalf("old index did not load: %v %+v %d %d", err, d.Info, len(d.Compass), len(d.Trail))
 	}
 	emb := &newRuntime{seen: map[string]int{}}
 	if err := vectorize(&d, emb); err != nil {
@@ -55,7 +55,7 @@ func TestIndexFromOlderRuntimeIsRebuilt(t *testing.T) {
 	if err := vectorize(&d, emb); err != nil || emb.count != 2 {
 		t.Fatalf("second refresh embedded %d more goals: %v", emb.count-2, err)
 	}
-	v, err := VersionVectors(d, Version{Text: "the plan"}, Scope{Sources: []string{"a"}}, emb)
+	v, err := VersionVectors(d, Version{Text: "the plan"}, NewScope(true), emb)
 	if err != nil || emb.count != 3 || v[0][1] != 1 {
 		t.Fatalf("a trail vector from the old runtime was reused: %v %v", v, err)
 	}

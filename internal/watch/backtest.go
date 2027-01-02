@@ -12,17 +12,17 @@ import (
 	"time"
 )
 
-// acPath matches an AC's path under the root: REPO/gavel/acN-*.md, or gavel/acN-*.md for the root itself.
+// acPath matches an AC's absolute path: REPO/gavel/acN-*.md.
 var acPath = regexp.MustCompile(`^(?:(.+)/)?gavel/ac[0-9]+-[^/]*\.md$`)
 
-// acRepo returns the source that holds the AC at rel, and false when rel is no AC.
-func acRepo(rel string) (string, bool) {
-	m := acPath.FindStringSubmatch(filepath.ToSlash(rel))
-	if m == nil || (!filepath.IsAbs(rel) && !filepath.IsLocal(rel)) || filepath.Clean(rel) != rel {
+// acRepo returns the source that holds the AC at path, and false when path is no absolute AC path.
+func acRepo(path string) (string, bool) {
+	m := acPath.FindStringSubmatch(filepath.ToSlash(path))
+	if m == nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", false
 	}
 	if m[1] == "" {
-		return ".", true
+		return "/", true
 	}
 	return m[1], true
 }
@@ -31,7 +31,7 @@ func acRepo(rel string) (string, bool) {
 type toolCall struct {
 	writer string
 	name   string
-	path   string // under the root
+	path   string // absolute
 	input  json.RawMessage
 }
 
@@ -86,7 +86,7 @@ func apply(name string, text *string, in editInput) (*string, bool) {
 
 // Case is one labeled AC version in a cases file.
 type Case struct {
-	AC    string `json:"ac"`             // the AC's path under the root
+	AC    string `json:"ac"`             // the AC's path: absolute, or relative when it identifies one file
 	At    string `json:"at,omitempty"`   // the version's write time, as the run prints it or in RFC 3339; needed when the AC has several versions
 	Label string `json:"label"`          // conflict or agreement
 	Goal  string `json:"goal"`           // words that pick out the case's goal; needed for a conflict

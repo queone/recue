@@ -181,7 +181,7 @@ func (s *session) patchResult(line []byte, cwd, turn, writer, id string, at time
 	}
 	var versions []Version
 	for file, change := range changes {
-		rel, ok := planPath(s.root, cwd, file, writer, s.scope)
+		rel, ok := planPath(cwd, file, writer, s.scope)
 		if !ok {
 			continue
 		}

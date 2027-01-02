@@ -424,45 +424,6 @@ func (p *FollowPoint) stepCodex(typ, kind, turn, cwd, last, itemType, itemID, st
 	return out
 }
 
-// Prune removes from the point what allowed no longer admits: a write call from or to a folder outside the
-// allowed repositories, reply text from such a folder, and waiting Codex files outside them. It reports
-// whether anything was removed.
-func (p *FollowPoint) Prune(allowed func(string) bool) bool {
-	pruned := false
-	for id, call := range p.Tools {
-		var target struct {
-			FilePath string `json:"file_path"`
-		}
-		_ = json.Unmarshal(call.Input, &target)
-		file := target.FilePath
-		if file != "" && !filepath.IsAbs(file) {
-			file = filepath.Join(call.Cwd, file)
-		}
-		if file == "" || !allowed(call.Cwd) || !allowed(filepath.Dir(file)) {
-			delete(p.Tools, id)
-			pruned = true
-		}
-	}
-	if p.Last != "" && (p.LastFolder == "" || !allowed(p.LastFolder)) {
-		p.Last, p.LastFolder, pruned = "", "", true
-	}
-	kept := p.Waiting[:0:0]
-	for _, s := range p.Waiting {
-		if s.Hook.Tool == "FileChange" {
-			left, dropped := keepChanges(&s.Hook, allowed)
-			pruned = pruned || dropped
-			if !left {
-				continue
-			}
-		}
-		kept = append(kept, s)
-	}
-	if pruned {
-		p.Waiting = kept
-	}
-	return pruned
-}
-
 // keepChanges drops the files of a Codex FileChange outside allowed repositories. left reports whether any
 // file is left, and dropped whether any was dropped.
 func keepChanges(h *Hook, allowed func(string) bool) (left, dropped bool) {

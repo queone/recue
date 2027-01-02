@@ -188,7 +188,7 @@ func newWorld(t *testing.T) *world {
 			w.env = append(w.env, kv)
 		}
 	}
-	w.env = append(w.env, "PATH="+bin+":"+os.Getenv("PATH"), "RECUE_ROOT="+w.root, "RECUE_STATE="+w.state,
+	w.env = append(w.env, "PATH="+bin+":"+os.Getenv("PATH"), "RECUE_STATE="+w.state,
 		"RECUE_FAKE_LOG="+w.fakeLog, "NO_COLOR=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t",
 		"GIT_COMMITTER_EMAIL=t@example.invalid")
@@ -519,7 +519,7 @@ func TestHelpAndVersion(t *testing.T) {
 	// The help names each command, flag and section, written out here apart from the renderer.
 	for _, want := range []string{"\nUsage\n", "\nCommands\n", "\nOptions\n", "\nExamples\n",
 		"\n  close W-ID useful|wrong|late REASON\n", "\n  log\n", "\n  help\n", "\n  version\n",
-		"  -v, --version ", "  -h, -?, --help ", "Change no files.", "RECUE_ROOT", "RECUE_STATE"} {
+		"  -v, --version ", "  -h, -?, --help ", "Change no files.", "on or off", "RECUE_STATE"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("help lacks %q", want)
 		}

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/watch"
 )
 
@@ -24,7 +23,7 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 	}{
 		{"codex", ".", "alpha", "ready"},
 		{"claude", "alpha", ".", "ready"},
-		{"codex", ".", "alpha", "revoked"},
+		{"codex", ".", "alpha", "turned off"},
 		{"codex", ".", "alpha", "no question"},
 		{"codex", ".", "alpha", "no verified turn"},
 		{"codex", ".", "alpha", "daily cap"},
@@ -32,18 +31,14 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 		name := tc.client + "-" + strings.ReplaceAll(tc.outcome, " ", "-")
 		t.Run(name, func(t *testing.T) {
 			args := []string{conflict}
-			if tc.outcome == "revoked" {
-				args = append(args, "RECUE_FAKE_REVOKE_ON_QUERY=1")
+			if tc.outcome == "turned off" {
+				args = append(args, "RECUE_FAKE_OFF_ON_QUERY=1")
 			}
 			l := newLive(t)
-			// This fixture tests a valid whole-directory grant. Other tests cover linked plans.
+			// Other tests cover linked plans.
 			must(t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
-			l.git(l.root, "init", "-q")
-			oldRoot := filepath.Join(l.base, "removed-root")
-			l.disk.Dir = filepath.Join(l.state, "watch", notes.RootKey(oldRoot))
-			must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": oldRoot}))
 			l.start(args...)
-			p := pilot{root: "/", state: l.state, disk: l.disk}
+			p := l.pilot()
 			cwd := filepath.Join(l.root, tc.dest)
 			at := time.Now().Add(-time.Minute)
 			stamp := func(i int) string { return at.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano) }
@@ -93,18 +88,19 @@ func TestOrdinaryTurnDelivery(t *testing.T) {
 				}
 				return
 			}
-			if tc.outcome == "revoked" {
-				// Revoking every source ends the service only after its active jobs finish.
+			if tc.outcome == "turned off" {
+				// AT5: turning observation off ends the service only after its active jobs finish, and the held
+				// search makes no call.
 				until(t, func() bool {
-					b, err := os.ReadFile(filepath.Join(l.state, watch.ScopeFile))
-					if err != nil || string(b) != `{"sources":[]}` {
+					b, err := os.ReadFile(filepath.Join(l.state, watch.ChoiceFile))
+					if err != nil || string(b) != `{"on":false}` {
 						return false
 					}
 					_, err = os.Stat(l.socket)
 					return os.IsNotExist(err)
 				})
 				if len(l.calls()) != 0 {
-					t.Fatal("revoked evidence reached the judge")
+					t.Fatal("evidence reached the judge after observation turned off")
 				}
 				return
 			}

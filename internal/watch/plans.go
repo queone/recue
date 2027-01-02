@@ -53,19 +53,19 @@ type planRevision struct {
 }
 
 // planRevisions returns plan.md's revisions in dir, oldest first: each commit that changed it, then the
-// working tree's, dated now. A listed source that is missing, a plan.md that exists but cannot be read, in a
+// working tree's, dated now. A plan source that is missing, a plan.md that exists but cannot be read, in a
 // commit or in the working tree, or a history that Git cannot read, is an error, so no idea is taken as
 // withdrawn. Only a folder with no .git entry in it or above it has no history.
 func planRevisions(dir string, now time.Time) ([]planRevision, error) {
 	if info, err := os.Stat(dir); err != nil {
-		return nil, fmt.Errorf("the listed source cannot be read: %w", err)
+		return nil, fmt.Errorf("the plan source cannot be read: %w", err)
 	} else if !info.IsDir() {
-		return nil, errors.New("the listed source is not a folder")
+		return nil, errors.New("the plan source is not a folder")
 	}
 	// A linked source is judged by where it really is, so a .git entry above its target counts.
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil, fmt.Errorf("the listed source cannot be read: %w", err)
+		return nil, fmt.Errorf("the plan source cannot be read: %w", err)
 	}
 	git := func(args ...string) ([]byte, error) {
 		cmd := Git(append([]string{"-C", dir}, args...)...)
@@ -145,12 +145,10 @@ func inRepository(dir string) bool {
 	}
 }
 
-// PlanEntries returns the plan.md entries of source repo under root: each wording and withdrawal, dated.
-func PlanEntries(root, repo string, now time.Time) ([]Entry, error) {
-	dir := root
-	if repo != "." {
-		dir = filepath.Join(root, repo)
-	}
+// PlanEntries returns the plan.md entries of the source repo, an absolute path: each wording and withdrawal,
+// dated.
+func PlanEntries(repo string, now time.Time) ([]Entry, error) {
+	dir := repo
 	revs, err := planRevisions(dir, now)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "plan.md"), err)

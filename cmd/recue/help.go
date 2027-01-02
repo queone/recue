@@ -14,11 +14,14 @@ const helpBody = `Usage
 Commands
   install
     Add recue to Claude Code and Codex, so that each new session runs recue mcp.
-    Select off, individual folders, or all interactive sessions.
+    Ask whether observation is on or off. On reads every interactive session,
+    past and future, in any folder, and its evidence can go to judge calls.
+    Enter keeps the current choice; a new install starts off. Off stops the
+    watch service and keeps the saved findings and verdicts.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
     For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
-    Remove the hooks that older versions registered, and restart the watch service.
+    Restart the watch service when observation is on.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
@@ -32,21 +35,23 @@ Commands
     session. recue mcp starts this service.
 
   missed PLAN SOURCE EVIDENCE
-    Record a connection that the watcher missed for a plan in scope.
+    Record a connection that the watcher missed for the AC at path PLAN, with
+    evidence from the folder SOURCE. It works while observation is off.
 
   close W-ID useful|wrong|late REASON
     Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
-    in the state folder.
+    in the state folder. It works while observation is off.
 
   log
-    Print the ledger's call, refusal and spend totals, old release calls included,
-    tracked sessions by client, and each running session by client and session ID.
-    Read the watcher counts from its latest saved state.
+    Say when observation is off, and why. Print the ledger's call, refusal and
+    spend totals, old release calls included, tracked sessions by client, and
+    each running session by client and session ID. Read the watcher counts from
+    its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
-    Read the user's messages in Claude and Codex sessions, and each plan.md idea,
-    from the sources that watch-scope.json in the state folder lists, into an
-    in-memory index of local embeddings. Rebuild past AC versions from the same
+    With observation on, read the user's messages in every interactive Claude
+    and Codex session, and each plan.md idea of the work trees they touch, into
+    an in-memory index of local embeddings. With it off, read nothing. Rebuild past AC versions from the same
     transcripts and print, for each, the goals known when it was written that
     score at or above the threshold. With --judge, make read-only Claude calls
     that ask whether an AC misses an earlier goal. Write only the log in the
@@ -67,7 +72,6 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  RECUE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
   RECUE_STATE                 The state folder (default $XDG_STATE_HOME/recue, else
                              ~/.local/state/recue).
   RECUE_MATCH_MIN             The score threshold (default 0.80).

@@ -11,8 +11,6 @@ soon as it is ready.
 `recue` only reads the repositories. It writes nothing but its own index, findings and log, in its state
 folder.
 
-`recue` is being redesigned as one session watcher. See `## Product Direction` in `arch.md`.
-
 ## Why
 
 Work in one session can bear on a choice in another, but the agent in a session rarely looks outside it.
@@ -21,31 +19,22 @@ advice. The agent checks its evidence, and asks the Director before it acts on i
 
 ## Start
 
-This tool was named `rede` through v0.14.0. To move from it, do this first, with every Claude and Codex
-session closed: stop the `rede watch-service`; move `~/.local/state/rede` and `~/.local/share/rede` to the
-same paths named `recue`; change the store segment's leading `rede-seg1` to `recue-seg1`; in every Claude
-transcript and Codex rollout, keeping a copy, replace `[rede private-origin]` with `[recue private-origin]`
-and `rede question` with `recue question`; and remove each `rede hook` entry from the Claude settings and
-the Codex hooks file.
-
 Install or upgrade recue and add it to Claude Code and Codex on your PATH:
 
 ```sh
 go run github.com/queone/recue/cmd/recue@latest install
 ```
 
-Choose `all` to watch interactive sessions anywhere, including work outside Git. Eligible earlier
-messages, replies and plan writes from any folder can supply evidence for a live judge
-call or an explicit `backtest --judge`. Choose `individual` for a folder list or `off` to disable
-observation. Enter keeps the current choice. Fresh installations start off.
+Answer `on` to watch every interactive session, past and future, in any folder, including work outside
+Git. Its messages, replies and plan writes can supply evidence for a live judge call or an explicit
+`backtest --judge`. Answer `off` to stop observing; recue keeps its saved findings and verdicts. Enter
+keeps the current choice, and a new install starts off.
 
 Each session that you open from then on keeps recue running. Both clients list it as an MCP server
-named `recue`; it offers no tools. The installer also removes the hooks that recue used through v0.17.0,
-restarts the watcher and keeps its state. Older binaries cannot read the upgraded store.
+named `recue`; it offers no tools. The installer restarts the watcher and keeps its state.
 
-Run `recue install` again after adding a client or changing scope. For the binary alone,
-use `go install github.com/queone/recue/cmd/recue@latest`. See the v0.1 upgrade instructions
-below if the old host is still running.
+Run `recue install` again after adding a client or to turn observation on or off. For the binary alone,
+use `go install github.com/queone/recue/cmd/recue@latest`.
 
 Embeddings run on the Mac's GPU with a pinned `llama.cpp` library and a pinned copy of
 the `bge-small-en-v1.5` model; no Python is needed. On Apple Silicon, the installer shows
@@ -61,16 +50,10 @@ The judge calls Claude Code, which must be installed and signed in, with `claude
 This prototype checks whether `recue` can find, for a past AC, the earlier goal it should have been held to.
 The search runs on the Mac with a small local model; only `--judge` calls Claude.
 
-Use `recue install` for the embedding setup.
+Use `recue install` for the embedding setup, and answer `on`: the backtest reads nothing while observation
+is off.
 
-For individual scope only, list the folders under the root whose session work and `plan.md` ideas `recue` may use, `.` for the root
-itself, in `watch-scope.json` in the state folder:
-
-```sh
-echo '{"sources": [".", "web", "api"]}' > ~/.local/state/recue/watch-scope.json
-```
-
-Then replay past ACs. Each run reads the transcripts and plans again and embeds them on the Mac, so it
+Replay past ACs. Each run reads the transcripts and plans again and embeds them on the Mac, so it
 takes a while; it prints how many chunks it embedded and how long it took:
 
 ```sh
@@ -83,8 +66,8 @@ recue backtest --cases held-out.json --judge --max-calls 10
 ### Notes in your sessions
 
 Work as usual. When an agent in Claude Code or Codex ends a turn with a question or an approval stop, the
-watcher searches other sessions for evidence that could change your answer. It covers every session in the
-scope you chose at install. At most 30 such turns a day get a judge call.
+watcher searches other sessions for evidence that could change your answer. It covers every interactive
+session while observation is on. At most 30 such turns a day get a judge call.
 
 A ready finding goes straight into the session as a short note, which opens with its time and
 `recue private-origin`. An idle Claude Code session starts a turn: you see "Message from @recue", then the
@@ -101,16 +84,10 @@ After a week, review timely useful notices, late or wrong notices, skips and mis
 
 To take recue out of both clients, run `claude mcp remove -s user recue` and `codex mcp remove recue`.
 
-## Upgrade from v0.1
-
-Version 0.1 ran a background host. Before you install this version, read the process ID in `host.pid` in the
-state folder, check with `ps -p PID -o command=` that it is a running `rede serve`, stop it with
-`kill PID`, and check that it has exited. The old session records stay in the state folder, unused.
-
 ### Usage
 
 ```text
-recue v0.18.0
+recue v0.19.0
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 
@@ -120,11 +97,14 @@ Usage
 Commands
   install
     Add recue to Claude Code and Codex, so that each new session runs recue mcp.
-    Select off, individual folders, or all interactive sessions.
+    Ask whether observation is on or off. On reads every interactive session,
+    past and future, in any folder, and its evidence can go to judge calls.
+    Enter keeps the current choice; a new install starts off. Off stops the
+    watch service and keeps the saved findings and verdicts.
     Offer to set up missing local embedding prerequisites.
     Install or upgrade with go run github.com/queone/recue/cmd/recue@latest install.
     For the binary alone, use go install github.com/queone/recue/cmd/recue@latest.
-    Remove the hooks that older versions registered, and restart the watch service.
+    Restart the watch service when observation is on.
 
   doc
     Check the pinned library and model and one offline embedding. Change no files.
@@ -138,21 +118,23 @@ Commands
     session. recue mcp starts this service.
 
   missed PLAN SOURCE EVIDENCE
-    Record a connection that the watcher missed for a plan in scope.
+    Record a connection that the watcher missed for the AC at path PLAN, with
+    evidence from the folder SOURCE. It works while observation is off.
 
   close W-ID useful|wrong|late REASON
     Close watcher finding W-ID as useful, wrong or late, with REASON. Write it
-    in the state folder.
+    in the state folder. It works while observation is off.
 
   log
-    Print the ledger's call, refusal and spend totals, old release calls included,
-    tracked sessions by client, and each running session by client and session ID.
-    Read the watcher counts from its latest saved state.
+    Say when observation is off, and why. Print the ledger's call, refusal and
+    spend totals, old release calls included, tracked sessions by client, and
+    each running session by client and session ID. Read the watcher counts from
+    its latest saved state.
 
   backtest [--transcripts DIR] [--cases FILE] [--judge] [--max-calls N]
-    Read the user's messages in Claude and Codex sessions, and each plan.md idea,
-    from the sources that watch-scope.json in the state folder lists, into an
-    in-memory index of local embeddings. Rebuild past AC versions from the same
+    With observation on, read the user's messages in every interactive Claude
+    and Codex session, and each plan.md idea of the work trees they touch, into
+    an in-memory index of local embeddings. With it off, read nothing. Rebuild past AC versions from the same
     transcripts and print, for each, the goals known when it was written that
     score at or above the threshold. With --judge, make read-only Claude calls
     that ask whether an AC misses an earlier goal. Write only the log in the
@@ -173,7 +155,6 @@ Options
   -h, -?, --help             Print this help. Change no files.
 
 Environment
-  RECUE_ROOT                  The parent of individually selected folders. Ignored for all sessions.
   RECUE_STATE                 The state folder (default $XDG_STATE_HOME/recue, else
                              ~/.local/state/recue).
   RECUE_MATCH_MIN             The score threshold (default 0.80).

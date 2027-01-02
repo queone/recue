@@ -1,17 +1,19 @@
 package watch
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
+// AT1: with observation on, sessions in and outside Git, at any depth and through a link, are read under their own
+// source, in live reading and in replay.
+func TestEverySessionThroughLiveAndReplay(t *testing.T) {
 	t.Parallel()
 	base, e := filepath.EvalSymlinks(t.TempDir())
 	if e != nil {
@@ -29,12 +31,11 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 	initRepo(root)
 	initRepo(filepath.Join(root, "team"))
 	initRepo(outside)
-	b, _ := json.Marshal(map[string]string{"allRoot": root})
-	if e = os.WriteFile(filepath.Join(base, ScopeFile), b, 0600); e != nil {
+	if e = os.WriteFile(filepath.Join(base, ChoiceFile), []byte(`{"on":true}`), 0600); e != nil {
 		t.Fatal(e)
 	}
 	load := func() Scope {
-		s, e := LoadScope(base, root)
+		s, e := LoadScope(base)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -45,7 +46,7 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	now := time.Now()
-	if _, e := PlanEntries(root, "team/app", now); e != nil {
+	if _, e := PlanEntries(filepath.Join(root, "team", "app"), now); e != nil {
 		t.Fatal("unborn repo:", e)
 	}
 	for label, dir := range map[string]string{"root": root, "child": filepath.Join(root, "team"), "grandchild": filepath.Join(root, "team", "app"), "outside": outside, "link": filepath.Join(root, "link")} {
@@ -73,34 +74,41 @@ func TestDirectoryGrantThroughLiveAndReplay(t *testing.T) {
 			t.Fatalf("got %v; want %v", got, want)
 		}
 	}
-	in := ReadInputs(root, load(), home, home, nil)
+	in := readAll(t, load(), home, home, nil)
 	if len(in.Problems) > 0 {
 		t.Fatal(in.Problems)
 	}
 	check(in.Messages)
-	live, e := Refresh(freshLive(), root, home, home, load(), new(countingEmbed), now)
+	live, e := Refresh(freshLive(), home, home, load(), new(countingEmbed), now)
 	if e != nil {
 		t.Fatal(e)
 	}
 	check(live.Compass)
-	if e = os.WriteFile(filepath.Join(base, ScopeFile), []byte(`{"sources":["team"]}`), 0600); e != nil {
-		t.Fatal(e)
-	}
-	list := load()
-	live.Expire(list, now)
-	if len(live.Compass) != 0 {
-		t.Fatal("old attributions survived mode change")
-	}
-	if list.Allows(".") || list.Allows("team/app") || list.RepoOf(root, filepath.Join(root, "team/app/docs")) != "team" {
-		t.Fatal(list)
-	}
-	if e = os.WriteFile(filepath.Join(base, ScopeFile), []byte(`{"sources":[]}`), 0600); e != nil {
-		t.Fatal(e)
-	}
-	if load().Allows("team") {
-		t.Fatal("off admitted evidence")
-	}
+}
 
+// The saved choice is on or off. A missing file is off; anything else, older forms included, is an error.
+func TestLoadScope(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if s, e := LoadScope(dir); e != nil || s.On {
+		t.Fatal("a missing choice must be off with no error", s, e)
+	}
+	for text, on := range map[string]bool{`{"on":true}`: true, `{"on":false}`: false, "{\"on\": true}\n": true} {
+		if e := os.WriteFile(filepath.Join(dir, ChoiceFile), []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if s, e := LoadScope(dir); e != nil || s.On != on {
+			t.Fatal(text, s, e)
+		}
+	}
+	for _, text := range []string{`{"allRoot":"/x"}`, `{"sources":[]}`, `{}`, `{"on":"yes"}`, `on`, `{"on":true,"sources":["a"]}`, `{"on":true}junk`, `{"on":true}{}`, `{"on":true} {"on":false}`, `{"on":false,"on":true}`, `{"on":true,"on":true}`, `[true]`, `{"on":null}`, ``} {
+		if e := os.WriteFile(filepath.Join(dir, ChoiceFile), []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if s, e := LoadScope(dir); e == nil || s.On || !strings.Contains(e.Error(), "recue install") {
+			t.Fatal(text, s, e)
+		}
+	}
 }
 
 func TestReplayWaitsForCodexTurnRepository(t *testing.T) {
@@ -121,7 +129,7 @@ func TestReplayWaitsForCodexTurnRepository(t *testing.T) {
 	if e = os.WriteFile(path, []byte(data), 0600); e != nil {
 		t.Fatal(e)
 	}
-	result := readTranscript(path, root, true, Scope{AllRoot: root})
+	result := readTranscript(path, true, NewScope(true))
 	if len(result.problems) > 0 || len(result.messages) != 2 || result.messages[0].Text != "allowed" || result.messages[1].Repo != filepath.Dir(root) {
 		t.Fatal(result.problems, result.messages)
 	}

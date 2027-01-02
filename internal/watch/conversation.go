@@ -12,7 +12,7 @@ import (
 
 // conversation pairs visible messages along transcript ancestry. The verified user
 // entries establish which Codex inputs before turn_context belong to this folder.
-func conversation(path, client, repo, id, root string, scope Scope, end int64, digest string, since time.Time, users []Entry) ([]Entry, error) {
+func conversation(path, client, repo, id string, scope Scope, end int64, digest string, since time.Time, users []Entry) ([]Entry, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -52,8 +52,8 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 			}
 			if r.Type == "turn_context" {
 				cwd = codexTurnCwd(line)
-				scope = scope.withLine(root, id, cwd, line)
-				if scope.RepoOf(root, cwd) != repo {
+				scope = scope.withLine(id, cwd, line)
+				if scope.RepoOf(cwd) != repo {
 					previous = pair{}
 				}
 			}
@@ -70,8 +70,8 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 		}
 		state := previous
 		if client == "claude" {
-			scope = scope.withLine(root, id, r.Cwd, line)
-			if r.SessionID != id || scope.RepoOf(root, r.Cwd) != repo {
+			scope = scope.withLine(id, r.Cwd, line)
+			if r.SessionID != id || scope.RepoOf(r.Cwd) != repo {
 				previous = pair{}
 				continue
 			}
@@ -98,7 +98,7 @@ func conversation(path, client, repo, id, root string, scope Scope, end int64, d
 				}
 			}
 		}
-		assistant := r.Type == "assistant" || r.Payload != nil && r.Payload.Role == "assistant" && r.Payload.Type == "message" && scope.RepoOf(root, cwd) == repo
+		assistant := r.Type == "assistant" || r.Payload != nil && r.Payload.Role == "assistant" && r.Payload.Type == "message" && scope.RepoOf(cwd) == repo
 		if assistant {
 			var words []string
 			for _, b := range r.blocks {

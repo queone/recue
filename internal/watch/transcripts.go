@@ -251,12 +251,10 @@ type Inputs struct {
 
 // ReadInputs reads every transcript under the Claude and Codex homes and under each archive folder, keeping
 // the messages and AC versions of the sources the scope allows. Each copy of a transcript is read, and each
-// distinct message and version counts once.
-func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives []string) Inputs {
+// distinct message and version counts once. stillOn runs before each transcript is read; its error stops the
+// reading and is returned.
+func ReadInputs(scope Scope, stillOn func() error, claudeHome, codexHome string, archives []string) (Inputs, error) {
 	var in Inputs
-	if scope.AllRoot != "" {
-		root = "/"
-	}
 	type file struct {
 		path    string
 		archive bool
@@ -365,9 +363,12 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 	seenVer := map[vkey]int{}
 	for _, real := range reals {
 		f := byReal[real]
-		r := readTranscript(f.path, root, f.archive, scope)
-		// A transcript whose session's folder is known to be outside the root or the scope is not an input,
-		// so its problems do not count.
+		if err := stillOn(); err != nil {
+			return Inputs{}, err
+		}
+		r := readTranscript(f.path, f.archive, scope)
+		// A transcript whose session's folder is known to be outside every source is not an input, so its
+		// problems do not count.
 		if r.located && !scope.Allows(r.repo) && !slices.ContainsFunc(r.observed, scope.Allows) {
 			continue
 		}
@@ -404,7 +405,7 @@ func ReadInputs(root string, scope Scope, claudeHome, codexHome string, archives
 	}
 	sort.SliceStable(in.Versions, func(a, b int) bool { return in.Versions[a].Time.Before(in.Versions[b].Time) })
 	sort.SliceStable(in.Messages, func(a, b int) bool { return in.Messages[a].Time.Before(in.Messages[b].Time) })
-	return in
+	return in, nil
 }
 
 // transcript is what one transcript file gave, and the source of its session.
@@ -421,7 +422,7 @@ type transcript struct {
 // readTranscript reads one Claude or Codex transcript whole. A line ending in a newline that does not parse,
 // or a record without a field recue reads, is a problem. A last line with no newline is read when it parses;
 // when it does not, a live transcript is still being written there, and an archive is cut short.
-func readTranscript(path, root string, archive bool, scope Scope) transcript {
+func readTranscript(path string, archive bool, scope Scope) transcript {
 	var t transcript
 	f, err := os.Open(path)
 	if err != nil {
@@ -429,7 +430,7 @@ func readTranscript(path, root string, archive bool, scope Scope) transcript {
 		return t
 	}
 	defer f.Close()
-	s := session{observed: map[string]bool{}, writers: map[string]string{}, scope: scope, root: root, calls: map[string]toolCall{}, text: map[string]*string{},
+	s := session{observed: map[string]bool{}, writers: map[string]string{}, scope: scope, calls: map[string]toolCall{}, text: map[string]*string{},
 		dirty: map[string]time.Time{}, broken: map[string]bool{}}
 	var turn replayTurn
 	r := bufio.NewReaderSize(f, 1<<20)
@@ -454,7 +455,7 @@ func readTranscript(path, root string, archive bool, scope Scope) transcript {
 				if !rec.Timestamp.IsZero() && (t.first.IsZero() || rec.Timestamp.Before(t.first)) {
 					t.first = rec.Timestamp
 				}
-				if scope.AllRoot != "" && (rec.codex || rec.Type == "turn_context" || rec.Type == "event_msg") {
+				if rec.codex || rec.Type == "turn_context" || rec.Type == "event_msg" {
 					turn.step(&s, rec, line, &t)
 				} else {
 					s.step(rec, &t)
@@ -501,7 +502,7 @@ func (turn *replayTurn) step(s *session, r record, line []byte, t *transcript) {
 		}
 		if r.Type == "turn_context" {
 			turn.cwd = codexTurnCwd(line)
-			s.repo = s.scope.RepoOf(s.root, turn.cwd)
+			s.repo = s.scope.RepoOf(turn.cwd)
 			turn.allowed = id != "" && s.scope.Allows(s.repo)
 			if turn.allowed && s.observed != nil {
 				s.observed[s.repo] = true
@@ -536,7 +537,6 @@ type session struct {
 	observed map[string]bool
 	writers  map[string]string
 
-	root        string
 	id, repo    string
 	located     bool
 	interactive *bool
@@ -563,13 +563,11 @@ func (s *session) step(rec record, t *transcript) {
 		v := *rec.Entrypoint == "cli"
 		s.interactive = &v
 	}
-	if !s.located || s.scope.AllRoot != "" || s.observed != nil {
-		next := s.scope.RepoOf(s.root, rec.Cwd)
-		if s.repo != next {
-			s.reply = ""
-		}
-		s.repo, s.located = next, true
+	if next := s.scope.RepoOf(rec.Cwd); s.repo != next {
+		s.reply = ""
+		s.repo = next
 	}
+	s.located = true
 	if s.observed != nil && !rec.IsSidechain {
 		if !s.scope.Allows(s.repo) {
 			s.reply = ""
@@ -597,7 +595,7 @@ func (s *session) step(rec record, t *transcript) {
 				if in.FilePath != "" && !filepath.IsAbs(in.FilePath) {
 					in.FilePath = filepath.Join(rec.Cwd, in.FilePath)
 				}
-				if rel, ok := planPath(s.root, rec.Cwd, in.FilePath, s.repo, s.scope); ok {
+				if rel, ok := planPath(rec.Cwd, in.FilePath, s.repo, s.scope); ok {
 					s.calls[b.ID] = toolCall{name: b.Name, path: filepath.ToSlash(rel), input: b.Input, writer: s.repo}
 				}
 			}
@@ -677,7 +675,7 @@ func (s *session) stepCodex(rec record, t *transcript) {
 	switch {
 	case rec.Type == "session_meta":
 		s.id = p.ID
-		s.repo, s.located = s.scope.RepoOf(s.root, p.Cwd), true
+		s.repo, s.located = s.scope.RepoOf(p.Cwd), true
 		v := interactiveCodex(p)
 		s.interactive = &v
 	case rec.Type == "response_item" && p.Type == "message" && p.Role == "assistant":

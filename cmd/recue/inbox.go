@@ -21,7 +21,7 @@ import (
 //
 // A note's receipt goes from pending to ready, then to a settled status. The service holds it at sending
 // while it pushes the note, so no other push can send it. The finding in the store has the same status and
-// decides after a crash. Releases up to v0.17.0 also saved what their prompt hook saw, which is not read.
+// decides after a crash.
 type turnReceipt struct {
 	Repo, Client, Session, Key, Status, Notice string
 	Stop                                       time.Time
@@ -106,9 +106,9 @@ func allowedSources(scope watch.Scope, sources []string) bool {
 	return true
 }
 
-// noteAllowed reports whether the scope still covers a receipt's note, and the note is young enough to give.
+// noteAllowed reports whether observation is on, and the note is young enough to give.
 func (p pilot) noteAllowed(r turnReceipt, scope watch.Scope, now time.Time) bool {
-	return scope.Allows(r.Repo) && allowedSources(scope, r.Sources) && now.Sub(r.Stop) < watch.Retention && p.disk.Paused() == ""
+	return scope.On && scope.Allows(r.Repo) && allowedSources(scope, r.Sources) && now.Sub(r.Stop) < watch.Retention && p.disk.Paused() == ""
 }
 
 // The last statuses a note can have. The first one recorded stands.
@@ -309,7 +309,7 @@ func (p pilot) pushable(rec turnReceipt) (late bool, send func() (push.Result, e
 		return false, nil, err
 	}
 	if !p.noteAllowed(rec, scope, time.Now()) {
-		return false, nil, errors.New("the scope, its age or a pause keeps it back")
+		return false, nil, errors.New("observation off, its age or a pause keeps it back")
 	}
 	typed, folder, err := watch.AfterTurn(*rec.Event)
 	if err != nil {
@@ -318,8 +318,8 @@ func (p pilot) pushable(rec turnReceipt) (late bool, send func() (push.Result, e
 	if typed {
 		return true, nil, nil
 	}
-	if !scope.Allows(scope.RepoOf(p.root, folder)) {
-		return false, nil, errors.New("the session is now in a folder outside the scope")
+	if !scope.Allows(scope.RepoOf(folder)) {
+		return false, nil, errors.New("the session's folder is unknown")
 	}
 	var found []watch.Running
 	for _, run := range watch.RunningSessions(p.claudeHome, p.codexHome) {
@@ -380,8 +380,7 @@ func (p pilot) eachReceipt(use func(turnReceipt) error) (all bool, err error) {
 
 // recoverNotes finishes what a stopped service left between a finding and its receipt. found gives each saved
 // finding's status, read when no send can be running. The finding decides, except that a late receipt makes a
-// ready finding late. Any other settled receipt with a ready finding is from a prompt hook, up to v0.17.0, whose
-// queued event settles the finding.
+// ready finding late.
 func (p pilot) recoverNotes(found map[string]string) error {
 	_, err := p.eachReceipt(func(rec turnReceipt) error {
 		status, saved := found[rec.Notice]
@@ -477,7 +476,7 @@ func (p pilot) dropUnheld(d watch.LiveData, held map[string]bool) error {
 	return nil
 }
 
-// Expire a revoked or aged receipt under the same lock as every other change to it.
+// Expire an aged receipt under the same lock as every other change to it.
 func (p pilot) expireTurns(scope watch.Scope, now time.Time) error {
 	files, err := filepath.Glob(filepath.Join(p.inboxDir(), "*.json"))
 	if err != nil {
@@ -522,13 +521,8 @@ func (p pilot) listTurns(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
-		return nil
-	}
-	scope, err := p.scope()
-	if err != nil {
-		return err
-	}
+	// The list needs no saved choice, so log works while observation is off.
+	scope := watch.NewScope(false)
 	for _, path := range files {
 		b, err := os.ReadFile(path)
 		if err != nil {

@@ -18,12 +18,11 @@ import (
 	"time"
 
 	"github.com/queone/recue/internal/agent"
-	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/state"
 	"github.com/queone/recue/internal/watch"
 )
 
-func replaceFile(path string, mode os.FileMode, inherit bool, write func(io.Writer) error) error {
+func replaceFile(path string, mode os.FileMode, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -33,19 +32,7 @@ func replaceFile(path string, mode os.FileMode, inherit bool, write func(io.Writ
 		return err
 	}
 	defer os.Remove(f.Name())
-	if inherit {
-		// On macOS cp -p also copies the file ACL. Write through the open staging
-		// descriptor, keeping that metadata on the inode that will be renamed.
-		if b, e := exec.Command("/bin/cp", "-p", path, f.Name()).CombinedOutput(); e != nil {
-			f.Close()
-			return fmt.Errorf("preserve settings permissions: %w: %s", e, b)
-		}
-		if e := f.Truncate(0); e != nil {
-			f.Close()
-			return e
-		}
-	}
-	if err = write(f); err == nil && !inherit {
+	if err = write(f); err == nil {
 		err = f.Chmod(mode)
 	}
 	if closeErr := f.Close(); err == nil {
@@ -101,7 +88,7 @@ func installBinary() (string, error) {
 	if existing, e := os.Stat(dest); e == nil && os.SameFile(existing, running) {
 		return dest, nil
 	}
-	err = replaceFile(dest, 0755, false, func(w io.Writer) error { _, e := io.Copy(w, f); return e })
+	err = replaceFile(dest, 0755, func(w io.Writer) error { _, e := io.Copy(w, f); return e })
 	return dest, err
 }
 
@@ -114,110 +101,34 @@ func installAnswer(r *bufio.Reader, w io.Writer, prompt string) (string, error) 
 	return strings.TrimSpace(line), nil
 }
 
-func installScope(r *bufio.Reader, w io.Writer, home, dir string) (string, bool, error) {
-	path := filepath.Join(dir, watch.ScopeFile)
-	old, err := os.ReadFile(path)
-	exists := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", false, err
+// installChoice asks whether observation is on and saves the answer in the state folder dir. Enter keeps the saved
+// choice, which is off when none is saved. Nothing changes when the answer or the saved choice is not valid.
+func installChoice(r *bufio.Reader, w io.Writer, dir string) (bool, error) {
+	saved, loadErr := watch.LoadScope(dir)
+	current := "off"
+	if saved.On {
+		current = "on"
 	}
-	root := os.Getenv("RECUE_ROOT")
-	if root == "" {
-		var saved struct{ AllRoot, Root string }
-		if exists && json.Unmarshal(old, &saved) == nil {
-			root = saved.AllRoot
-			if root == "" {
-				root = saved.Root
-			}
-		}
-		if root == "" {
-			root = filepath.Join(home, "code")
-		}
-	}
-	choice, err := installAnswer(r, w, "Watch off, individual folders, or all interactive sessions (eligible history and future sessions anywhere, including evidence for judge calls)? [Enter keeps current scope] ")
+	answer, err := installAnswer(r, w, "Watch interactive sessions, on or off? On reads past and future sessions "+
+		"anywhere, and their evidence can go to judge calls. [Enter keeps "+current+"] ")
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
-	var grant any
-	switch choice {
+	switch answer {
 	case "":
-	case "off":
-		grant = map[string][]string{"sources": {}}
-	case "all":
-		// Retain the original state locator if this install already selected all.
-		var saved struct{ AllRoot string }
-		if json.Unmarshal(old, &saved) == nil && filepath.IsAbs(saved.AllRoot) {
-			root = saved.AllRoot
-		}
-	case "individual":
-		selected, e := installAnswer(r, w, "Directory ["+root+"]: ")
-		if e != nil {
-			return "", false, e
-		}
-		if selected != "" {
-			root = selected
-		}
+		return saved.On, loadErr
+	case "on", "off":
 	default:
-		return "", false, fmt.Errorf("unknown scope %q; rerun recue install and choose off, individual or all", choice)
+		return false, fmt.Errorf("unknown answer %q; rerun recue install and answer on or off", answer)
 	}
-	if root == "~" {
-		root = home
-	} else if strings.HasPrefix(root, "~/") {
-		root = filepath.Join(home, root[2:])
+	on := answer == "on"
+	if err = state.Ensure(dir); err != nil {
+		return false, err
 	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		return "", false, err
-	}
-	if real, e := filepath.EvalSymlinks(root); e == nil {
-		root = real
-	} else if choice == "individual" {
-		return "", false, e
-	}
-	if choice == "individual" {
-		st, e := os.Stat(root)
-		if e != nil || !st.IsDir() {
-			return "", false, fmt.Errorf("choose an existing directory: %s", root)
-		}
-	}
-	switch choice {
-	case "all":
-		grant = map[string]string{"allRoot": root}
-	case "individual":
-		names, e := installAnswer(r, w, "Folder names separated by commas (. selects the root): ")
-		if e != nil {
-			return "", false, e
-		}
-		sources := []string{}
-		for part := range strings.SplitSeq(names, ",") {
-			name := strings.TrimSpace(part)
-			if name == "" {
-				continue
-			}
-			if filepath.Base(name) != name || name == ".." {
-				return "", false, fmt.Errorf("invalid source %q; select a folder directly under the root", name)
-			}
-			sources = append(sources, name)
-		}
-		grant = map[string]any{"root": root, "sources": sources}
-	}
-	if grant != nil {
-		if err = state.Ensure(dir); err != nil {
-			return "", false, err
-		}
-		if err = replaceFile(path, 0600, false, func(w io.Writer) error { return json.NewEncoder(w).Encode(grant) }); err != nil {
-			return "", false, err
-		}
-		exists = true
-	}
-	if !exists {
-		return root, false, nil
-	}
-	scope, err := watch.LoadScope(dir, root)
-	if scope.AllRoot != "" {
-		return "", true, err
-	}
-	return root, len(scope.Sources) > 0, err
+	err = replaceFile(filepath.Join(dir, watch.ChoiceFile), 0600, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(map[string]bool{"on": on})
+	})
+	return on, err
 }
 
 // mcpEntry is the entry in a client's settings that makes the client run recue mcp with each session.
@@ -349,19 +260,6 @@ func stopStarted(socket string) error {
 	}
 }
 
-// stopMoved stops the service of individual folders under before, when this install chose another root. Each root
-// has a lock of its own, so the old service must be gone before a session can start the new one.
-func stopMoved(before setup) error {
-	p, err := liveSetup()
-	if err != nil {
-		return err
-	}
-	if older := serviceSocket(filepath.Join(before.state, "watch", notes.RootKey(before.root))); older != p.socket {
-		return stopStarted(older)
-	}
-	return nil
-}
-
 // restartService replaces the running service, which can be an older one, with binary's. answers is false when the
 // new one runs but does not answer yet: a first read of the transcripts can take long.
 func restartService(binary string) (answers bool, err error) {
@@ -402,13 +300,13 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	// Remember install-time locations when a later shell or GUI has a different
-	// environment. This file contains paths only. The scope file still grants access.
+	// environment. This file contains paths only. The saved choice still turns observation on.
 	profile, prior, err := readInstallProfile(home)
 	if err != nil {
 		return err
 	}
 	shellClaude := os.Getenv("CLAUDE_CONFIG_DIR")
-	for _, key := range []string{"RECUE_ROOT", "RECUE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+	for _, key := range []string{"RECUE_STATE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
 		if os.Getenv(key) == "" && prior[key] != "" {
 			if e := os.Setenv(key, prior[key]); e != nil {
 				return e
@@ -428,11 +326,19 @@ func install(in io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "Installed", binary)
-	before, beforeErr := watchSetup()
 	reader := bufio.NewReader(in)
-	root, enabled, err := installScope(reader, out, home, stateDir)
+	enabled, err := installChoice(reader, out, stateDir)
 	if err != nil {
 		return err
+	}
+	if !enabled {
+		p, e := liveSetup()
+		if e == nil {
+			e = stopStarted(p.socket)
+		}
+		if e != nil {
+			return fmt.Errorf("the watch service: %w; stop it, then rerun recue install", e)
+		}
 	}
 	local := inspectRuntime(home)
 	local.report(out)
@@ -446,56 +352,30 @@ func install(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	settings := []string{"RECUE_ROOT=" + root, "RECUE_STATE=" + stateDir, "CLAUDE_CONFIG_DIR=" + claude, "CODEX_HOME=" + codex}
-	if root == "" {
-		settings = settings[1:]
-	}
-	saved := map[string]string{}
-	for _, kv := range settings {
-		k, v, _ := strings.Cut(kv, "=")
-		saved[k] = v
-	}
-	if err = replaceFile(profile, 0600, false, func(w io.Writer) error { return json.NewEncoder(w).Encode(saved) }); err != nil {
+	saved := map[string]string{"RECUE_STATE": stateDir, "CLAUDE_CONFIG_DIR": claude, "CODEX_HOME": codex}
+	if err = replaceFile(profile, 0600, func(w io.Writer) error { return json.NewEncoder(w).Encode(saved) }); err != nil {
 		return err
 	}
 	errs := []error{setupErr}
-	if enabled {
-		// The service reads the same folders as the entries name.
-		if err = os.Setenv("RECUE_ROOT", root); err != nil {
-			return err
-		}
-		if beforeErr == nil {
-			if err = stopMoved(before); err != nil {
-				return fmt.Errorf("the watch service: %w", err)
-			}
-		}
-	}
 	want := mcpEntry{Type: "stdio", Command: binary, Args: mcpArgs, Env: saved}
-	for _, client := range []struct{ name, hooks string }{{"claude", filepath.Join(claude, "settings.json")}, {"codex", filepath.Join(codex, "hooks.json")}} {
-		if _, e := exec.LookPath(client.name); e != nil {
-			fmt.Fprintln(out, client.name, "was not found on PATH")
+	for _, name := range []string{"claude", "codex"} {
+		if _, e := exec.LookPath(name); e != nil {
+			fmt.Fprintln(out, name, "was not found on PATH")
 			continue
 		}
 		entry := func() (*mcpEntry, []string, error) { return codexEntry(codex) }
-		if client.name == "claude" {
+		if name == "claude" {
 			entry = func() (*mcpEntry, []string, error) { return claudeEntry(home, shellClaude, claude) }
 		}
 		have, clientEnv, e := entry()
 		if e == nil {
-			e = register(client.name, clientEnv, have, want)
+			e = register(name, clientEnv, have, want)
 		}
 		if e != nil {
-			errs = append(errs, fmt.Errorf("%s: %w; then rerun recue install", client.name, e))
+			errs = append(errs, fmt.Errorf("%s: %w; then rerun recue install", name, e))
 			continue
 		}
-		fmt.Fprintln(out, client.name, "runs recue with each new session")
-		removed, e := removeHooks(client.hooks, client.name)
-		if removed {
-			fmt.Fprintln(out, client.name, "hooks of recue removed from", client.hooks)
-		}
-		if e != nil {
-			errs = append(errs, fmt.Errorf("%s: %w; check %s", client.name, e, client.hooks))
-		}
+		fmt.Fprintln(out, name, "runs recue with each new session")
 	}
 	if enabled {
 		if answers, e := restartService(binary); e != nil {
@@ -512,68 +392,7 @@ func install(in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "Local model passed its offline check.")
 	}
 	if !enabled {
-		fmt.Fprintln(out, "Observation is off. Run recue install to select sources.")
+		fmt.Fprintln(out, "Observation is off. Run recue install and answer on to start it.")
 	}
 	return errors.Join(errs...)
-}
-
-// readSettings rejects duplicate fields before merging, including in nested objects.
-func readSettings(data []byte) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var value func() (any, error)
-	value = func() (any, error) {
-		t, e := dec.Token()
-		if e != nil {
-			return nil, e
-		}
-		switch t {
-		case json.Delim('{'):
-			m := map[string]any{}
-			for dec.More() {
-				k, e := dec.Token()
-				if e != nil {
-					return nil, e
-				}
-				key, ok := k.(string)
-				if !ok {
-					return nil, errors.New("invalid setting name")
-				}
-				if _, dup := m[key]; dup {
-					return nil, fmt.Errorf("duplicate field %q", key)
-				}
-				m[key], e = value()
-				if e != nil {
-					return nil, e
-				}
-			}
-			_, e = dec.Token()
-			return m, e
-		case json.Delim('['):
-			a := []any{}
-			for dec.More() {
-				v, e := value()
-				if e != nil {
-					return nil, e
-				}
-				a = append(a, v)
-			}
-			_, e = dec.Token()
-			return a, e
-		default:
-			return t, nil
-		}
-	}
-	v, e := value()
-	if e != nil {
-		return nil, e
-	}
-	if _, e = dec.Token(); e != io.EOF {
-		return nil, errors.New("extra data after settings")
-	}
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return nil, errors.New("settings must be an object")
-	}
-	return obj, nil
 }

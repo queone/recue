@@ -49,8 +49,6 @@ func (t Timing) String() string {
 }
 
 type Client struct {
-	Sources                                 []string                `json:",omitempty"`
-	AllRoot                                 string                  `json:",omitempty"`
 	NativeWrite                             time.Time               `json:",omitzero"`
 	FinishedWrites                          map[string]bool         `json:",omitempty"`
 	WriteFence                              time.Time               `json:",omitzero"`
@@ -91,7 +89,7 @@ type Notice struct {
 	TurnStatus                                                                                                                  string       `json:",omitempty"`
 	Dependencies                                                                                                                []GoalRef
 	ID, AC, Repo, Session, GoalRepo, Origin, Wording, Decision, Effect, Question, PlanQuote, GoalQuote, Source, Verdict, Reason string
-	Write, Opened, Offered, Displayed, Closed                                                                                   time.Time
+	Write, Opened, Offered, Closed                                                                                              time.Time
 }
 type LiveStop struct {
 	Reserved                   bool   `json:",omitempty"`
@@ -107,22 +105,17 @@ type Miss struct {
 	Time                         time.Time
 }
 type Suppression struct {
-	KeyRoot, KeyGoal string    `json:",omitempty"`
-	Offered          time.Time `json:",omitzero"`
-	Repo, GoalRepo   string
-	Until            time.Time
+	Offered        time.Time `json:",omitzero"`
+	Repo, GoalRepo string
+	Until          time.Time
 }
 
 type LiveData struct {
-	ScopeBase    string          `json:",omitempty"`
-	Reindex      map[string]bool `json:",omitempty"`
-	AllRoot      string          `json:",omitempty"`
 	ReplyKeys    map[string]bool `json:",omitempty"` // Opaque replay keys outlive detailed stop records.
 	Suppressed   map[string]Suppression
 	Replaced     map[string]bool `json:"-"` // source checkpoints replaced during this refresh
 	Sources      []string
 	Schema       int
-	Paired       bool    `json:",omitempty"`
 	TrailEntries []Entry `json:",omitempty"`
 	Compass      []Entry
 	Trail        []Version
@@ -143,29 +136,13 @@ type LiveData struct {
 	Incomplete   string
 }
 
+// schema is the store's format. A store of any other format is not read.
+const schema = 2
+
 func freshLive() LiveData {
-	return LiveData{Schema: 1, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Follow: map[string]FollowPoint{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
+	return LiveData{Schema: schema, ReplyKeys: map[string]bool{}, Suppressed: map[string]Suppression{}, SourcePaths: map[string]string{}, Positions: map[string]int64{}, SourceHashes: map[string]string{}, SourceDirs: map[string]string{}, SourceTurns: map[string]string{}, Clients: map[string]Client{}, Follow: map[string]FollowPoint{}, Stops: map[string]LiveStop{}, Claims: map[string]time.Time{}, Notices: map[string]Notice{}, Counts: map[string]int{}}
 }
 
-// StartPilot checks the old generation under the same lock that replaces it.
-func (d *LiveData) StartPilot() error {
-	if d.Paired {
-		return nil
-	}
-	if len(d.Stops)+len(d.Notices)+len(d.Misses)+len(d.Claims)+len(d.Suppressed)+len(d.ReplyKeys) > 0 {
-		return errors.New("pilot reset stopped: the watcher has decisions or feedback")
-	}
-	for _, key := range []string{"open stops", "displayed", "missed", "wrong", "useful", "late"} {
-		if d.Counts[key] > 0 {
-			return errors.New("pilot reset stopped: decision history exists")
-		}
-	}
-	schema, all := d.Schema, d.AllRoot
-	*d = freshLive()
-	d.Schema, d.AllRoot = schema, all
-	d.Paired = true
-	return nil
-}
 func (s LiveStore) load() (LiveData, string, error) {
 	d := freshLive()
 	b, err := os.ReadFile(filepath.Join(s.Dir, "current"))
@@ -187,14 +164,13 @@ func (s LiveStore) load() (LiveData, string, error) {
 	if err = decodeSegment(b, &d); err != nil {
 		return d, name, err
 	}
-	if d.Schema != 1 && d.Schema != 2 {
+	if d.Schema != schema {
 		return d, name, fmt.Errorf("unsupported live schema %d", d.Schema)
 	}
 	return d, name, nil
 }
 
-// segmentMagic opens a segment that keeps goal vectors as raw bytes after its JSON.
-// A segment without it is gzip JSON with the vectors inline.
+// segmentMagic opens a segment, which keeps goal vectors as raw bytes after its JSON.
 const segmentMagic = "recue-seg1"
 
 // segmentJSON is the JSON part of a segment. Windows gives each compass entry's vector
@@ -210,16 +186,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 func decodeSegment(b []byte, d *LiveData) error {
 	if !bytes.HasPrefix(b, []byte(segmentMagic)) {
-		z, err := gzip.NewReader(bytes.NewReader(b))
-		if err != nil {
-			return err
-		}
-		defer z.Close()
-		raw, err := io.ReadAll(z)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(raw, d)
+		return errors.New("the live segment has an unknown format")
 	}
 	b = b[len(segmentMagic):]
 	if len(b) < 8 {
@@ -275,15 +242,13 @@ func decodeSegment(b []byte, d *LiveData) error {
 		}
 		d.Compass[i].Vecs = vecs
 	}
-	if d.Paired {
-		combined := d.Compass
-		d.Compass = nil
-		for _, entry := range combined {
-			if entry.Kind == KindMessage {
-				d.Compass = append(d.Compass, entry)
-			} else {
-				d.TrailEntries = append(d.TrailEntries, entry)
-			}
+	combined := d.Compass
+	d.Compass = nil
+	for _, entry := range combined {
+		if entry.Kind == KindMessage {
+			d.Compass = append(d.Compass, entry)
+		} else {
+			d.TrailEntries = append(d.TrailEntries, entry)
 		}
 	}
 	return nil
@@ -524,50 +489,17 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 		return nil
 	})
 }
-func (d *LiveData) Expire(scope Scope, now time.Time) {
-	if d.AllRoot != scope.AllRoot {
-		// Folder and work-tree grants can give the same text different owners.
-		// Discard derived evidence before admitting it under the new grant.
-		if d.Schema == 2 && d.AllRoot != "" && scope.AllRoot == "" {
-			d.narrowFeedback(scope)
-		} else if d.Schema == 2 && d.AllRoot == "" && scope.AllRoot != "" && filepath.IsAbs(d.ScopeBase) {
-			d.qualifySources(d.ScopeBase)
-		} else {
-			d.expireSources(Scope{}, now)
-		}
-		d.Incomplete = "waiting for catch-up under changed scope"
-	}
-	d.AllRoot = scope.AllRoot
-	d.ScopeBase = scope.base
-	if scope.AllRoot != "" {
-		d.ScopeBase = "/"
-	}
-	d.expireSources(scope, now)
-}
-func (d *LiveData) expireSources(scope Scope, now time.Time) {
-	if scope.AllRoot == "" {
-		d.Sources = slices.Clone(scope.Sources)
-	}
+
+// Expire removes what the 30-day limit no longer keeps. Observation on or off removes nothing.
+func (d *LiveData) Expire(now time.Time) {
 	cut := now.Add(-retention)
 	d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool {
-		return !scope.Allows(e.Repo) || e.Writer != "" && !scope.Allows(e.Writer) || (e.Kind == KindAgent || e.Kind == KindAC) && e.Time.Before(cut)
+		return (e.Kind == KindAgent || e.Kind == KindAC) && e.Time.Before(cut)
 	})
-	goals := d.Compass[:0]
-	for _, e := range d.Compass {
-		if scope.Allows(e.Repo) && (e.Kind != KindMessage || !e.Time.Before(cut)) {
-			goals = append(goals, e)
-		}
-	}
-	d.Compass = goals
-	versions := d.Trail[:0]
-	for _, v := range d.Trail {
-		if scope.Allows(v.Repo) && scope.Allows(v.Writer) && !v.Time.Before(cut) {
-			versions = append(versions, v)
-		}
-	}
-	d.Trail = versions
+	d.Compass = slices.DeleteFunc(d.Compass, func(e Entry) bool { return e.Kind == KindMessage && e.Time.Before(cut) })
+	d.Trail = slices.DeleteFunc(d.Trail, func(v Version) bool { return v.Time.Before(cut) })
 	for id, v := range d.Stops {
-		if !scope.Allows(v.Repo) || v.Opened.Before(cut) {
+		if v.Opened.Before(cut) {
 			if v.Reply != "" {
 				d.ReplyKeys[v.Reply] = true
 			}
@@ -575,25 +507,21 @@ func (d *LiveData) expireSources(scope Scope, now time.Time) {
 		}
 	}
 	for key, mark := range d.Suppressed {
-		if !scope.Allows(mark.Repo) || !scope.Allows(mark.GoalRepo) || (!mark.Until.IsZero() && !now.Before(mark.Until)) {
+		if !mark.Until.IsZero() && !now.Before(mark.Until) {
 			delete(d.Suppressed, key)
 		}
 	}
 	for id, n := range d.Notices {
-		if !n.Offered.IsZero() && n.TurnStatus != "sending" && scope.Allows(n.Repo) && scope.Allows(n.GoalRepo) {
+		if !n.Offered.IsZero() && n.TurnStatus != "sending" {
 			d.Remember(n)
 		}
-		revoked := false
 		expired := n.Opened.Before(cut)
 		for _, ref := range n.Dependencies {
-			if !scope.Allows(ref.Repo) {
-				revoked = true
-			}
 			if (ref.Kind == KindMessage || ref.Kind == KindAgent || ref.Kind == KindAC) && ref.At.Before(cut) {
 				expired = true
 			}
 		}
-		if revoked || !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) || (expired && n.Offered.IsZero()) {
+		if expired && n.Offered.IsZero() {
 			delete(d.Notices, id)
 		} else if expired {
 			n.LocalMatches = nil
@@ -612,28 +540,7 @@ func (d *LiveData) expireSources(scope Scope, now time.Time) {
 			delete(d.Claims, k)
 		}
 	}
-	kept := d.Misses[:0]
-	for _, m := range d.Misses {
-		if scope.Allows(m.Repo) && scope.Allows(m.Source) && !m.Time.Before(cut) {
-			kept = append(kept, m)
-		}
-	}
-	d.Misses = kept
-	for k := range d.Positions {
-		repo, _, _ := strings.Cut(k, "\x00")
-		if !scope.Allows(repo) {
-			delete(d.Positions, k)
-			delete(d.SourceHashes, k)
-			delete(d.SourceDirs, k)
-			delete(d.SourceTurns, k)
-			delete(d.SourcePaths, k)
-		}
-	}
-	for id, c := range d.Clients {
-		if !scope.Allows(c.Repo) {
-			delete(d.Clients, id)
-		}
-	}
+	d.Misses = slices.DeleteFunc(d.Misses, func(m Miss) bool { return m.Time.Before(cut) })
 }
 
 // Pause is outside the generation so a refused generation cannot also hide the gap.
@@ -717,14 +624,14 @@ func (s LiveStore) Paused() string {
 // then runs in the same transaction, after the recovery steps. Recovery removes only
 // the pause it read; a pause written meanwhile stays for the next eligible event. A
 // repeated recovery, after a crash before the removal, reopens nothing.
-func (s LiveStore) Recover(scope Scope, now time.Time, then func(*LiveData) error) error {
+func (s LiveStore) Recover(now time.Time, then func(*LiveData) error) error {
 	read, err := s.pausedRaw()
 	if err != nil {
 		return err
 	}
 	err = s.Update(func(d *LiveData) error {
 		if read != "" {
-			d.Expire(scope, now)
+			d.Expire(now)
 			for id := range d.Clients {
 				d.shut(id, now)
 			}
@@ -775,7 +682,7 @@ func (d *LiveData) Remember(n Notice) {
 			break
 		}
 	}
-	d.Suppressed[n.repeatKey()] = Suppression{KeyRoot: d.ScopeBase, KeyGoal: n.GoalRepo, Repo: n.Repo, GoalRepo: n.GoalRepo, Until: until, Offered: n.Offered}
+	d.Suppressed[n.repeatKey()] = Suppression{Repo: n.Repo, GoalRepo: n.GoalRepo, Until: until, Offered: n.Offered}
 }
 func (n Notice) repeatKey() string {
 	if n.TurnStatus != "" {
@@ -787,39 +694,9 @@ func (d LiveData) AlreadyOffered(ac string, e Entry) bool {
 	return d.hasRepeat(Notice{AC: ac, GoalRepo: e.Repo, Origin: e.Goal(), Wording: e.Hash})
 }
 
-// A legacy mark can outlive its notice. Recreate its hash in the naming scheme
-// it was written under, including its original goal owner for nested work trees.
 func (d LiveData) hasRepeat(n Notice) bool {
-	if _, ok := d.Suppressed[n.repeatKey()]; ok {
-		return true
-	}
-	for key, mark := range d.Suppressed {
-		if mark.GoalRepo != n.GoalRepo || mark.KeyRoot == "" || mark.KeyRoot == d.ScopeBase && mark.KeyGoal == n.GoalRepo {
-			continue
-		}
-		candidate := n
-		if _, ok := acRepo(n.AC); ok {
-			path := n.AC
-			if filepath.IsLocal(path) {
-				path = filepath.Join(d.ScopeBase, path)
-			}
-			if mark.KeyRoot != "/" {
-				rel, err := filepath.Rel(mark.KeyRoot, path)
-				if err != nil || !filepath.IsLocal(rel) {
-					continue
-				}
-				path = rel
-			}
-			candidate.AC = path
-		}
-		if idea, ok := strings.CutPrefix(n.Origin, "idea "+n.GoalRepo+" "); ok {
-			candidate.Origin = "idea " + mark.KeyGoal + " " + idea
-		}
-		if candidate.repeatKey() == key {
-			return true
-		}
-	}
-	return false
+	_, ok := d.Suppressed[n.repeatKey()]
+	return ok
 }
 
 func (d *LiveData) SkipOpen(now time.Time, why string) {

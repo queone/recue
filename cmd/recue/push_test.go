@@ -25,11 +25,12 @@ import (
 
 // runner gives a runner on the world's own store and homes, with no service process.
 func (l *liveWorld) runner() *runner {
-	root := l.root
-	if scope, err := watch.LoadScope(l.state, l.root); err == nil && scope.AllRoot != "" {
-		root = "/"
-	}
-	return &runner{root: root, state: l.state, claudeHome: l.claude, codexHome: l.codex, disk: l.disk, socket: l.socket}
+	return &runner{pilot: l.pilot()}
+}
+
+// pilot gives the world's own store, homes and socket.
+func (l *liveWorld) pilot() pilot {
+	return pilot{setup{state: l.state, claudeHome: l.claude, codexHome: l.codex}, l.disk, l.socket}
 }
 
 // inbox makes Claude session id running, with socket as its inbox, and gives its session file.
@@ -77,7 +78,7 @@ func (l *liveWorld) ended(client, id string) watch.Signal {
 		sig.Hook.Path = l.thread(id)
 	}
 	sig.At = time.Now()
-	sig.Writer = scope.RepoOf(p.root, sig.Hook.Cwd)
+	sig.Writer = scope.RepoOf(sig.Hook.Cwd)
 	fresh, err := p.receiveStop(sig, sig.Writer)
 	must(l.t, err)
 	if !fresh {
@@ -98,7 +99,6 @@ func (l *liveWorld) saved(client, id string) watch.Signal {
 	status, err := p.stageNote(sig, noticeOf(sig), testNote, []string{sig.Writer})
 	must(l.t, err)
 	must(l.t, p.disk.Update(func(d *watch.LiveData) error {
-		d.Paired = true
 		d.Counts[status]++
 		d.Notices[noticeOf(sig)] = watch.Notice{ID: noticeOf(sig), TurnStatus: status, Repo: sig.Writer, GoalRepo: sig.Writer, Session: id, Opened: sig.At}
 		return nil
@@ -151,7 +151,7 @@ func (l *liveWorld) typed(sig watch.Signal) {
 func TestPushClaudeEndToEnd(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.grantAll()
+	l.rootSession()
 	inbox := pushtest.NewInbox(t)
 	l.inbox("r1", inbox.Socket)
 	l.start(conflict)
@@ -177,7 +177,7 @@ func TestPushClaudeEndToEnd(t *testing.T) {
 		t.Fatal(d.Notices, d.Counts)
 	}
 	for _, n := range d.Notices {
-		if n.TurnStatus != "delivered" || n.Offered.IsZero() || !n.Displayed.IsZero() {
+		if n.TurnStatus != "delivered" || n.Offered.IsZero() {
 			t.Fatalf("%+v", n)
 		}
 	}
@@ -226,67 +226,6 @@ func TestNoteOnEachWay(t *testing.T) {
 				t.Fatalf("got\n%s\nwant\n%s", got, want)
 			}
 		})
-	}
-}
-
-// A ready receipt that v0.16.0 wrote, with only its names, paths and times filled in, still gives its own note.
-func TestReceiptFromV0160(t *testing.T) {
-	t.Parallel()
-	l := newLive(t)
-	saved, err := os.ReadFile(filepath.Join("testdata", "v0.16.0", "ready-receipt.json"))
-	must(t, err)
-	var old struct{ Note string }
-	must(t, json.Unmarshal(saved, &old))
-	if !strings.HasPrefix(old.Note, "[recue private-origin] ") {
-		t.Fatal(old.Note)
-	}
-	inbox := pushtest.NewInbox(t)
-	sig := l.ready("claude", "pushed")
-	write(t, l.runner().receiptPath("claude", "pushed"), strings.NewReplacer("@SESSION", "pushed", "@KEY", sig.Receipt, "@NOTICE", noticeOf(sig),
-		"@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(saved)))
-	l.inbox("pushed", inbox.Socket)
-	must(t, l.runner().pushNote("claude", "pushed"))
-	if got := inboxNote(t, inbox); got != inForm(old.Note) {
-		t.Fatalf("pushed %q", got)
-	}
-}
-
-// What v0.17.0 saved still loads: a ready note is pushed once, and the result that its prompt hook queued settles
-// the other finding. v0.17.0 wrote the files in testdata, with findings from the year 2100, so that none expires.
-func TestStateFromV0170(t *testing.T) {
-	t.Parallel()
-	l := newLive(t)
-	dir := filepath.Join("testdata", "v0.17.0")
-	inbox := pushtest.NewInbox(t)
-	sigs := map[string]watch.Signal{}
-	for _, id := range []string{"pushed", "given"} {
-		sigs[id] = l.ended("claude", id)
-	}
-	must(t, os.MkdirAll(l.disk.Dir, 0o700))
-	must(t, os.CopyFS(l.disk.Dir, os.DirFS(filepath.Join(dir, "store"))))
-	fill := func(name, id, to string) {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		must(t, err)
-		sig := sigs[id]
-		write(t, to, strings.NewReplacer("@AT", sig.At.Format(time.RFC3339Nano), "@PATH", sig.Hook.Path, "@CWD", sig.Hook.Cwd).Replace(string(b)))
-	}
-	for id := range sigs {
-		fill("receipt-"+id+".json", id, l.runner().receiptPath("claude", id))
-	}
-	fill("prompt-outcome.json", "given", filepath.Join(l.disk.Dir, "events", "00000000000000000001-given.json"))
-	l.expect(sigs["pushed"], "ready", "ready")
-	l.expect(sigs["given"], "delivered", "ready")
-	l.inbox("pushed", inbox.Socket)
-	l.inbox("given", inbox.Socket)
-	l.start("RECUE_RESCAN=300ms")
-	until(t, func() bool {
-		_, pushed, _ := l.statuses(sigs["pushed"])
-		_, given, _ := l.statuses(sigs["given"])
-		return pushed == "delivered" && given == "delivered"
-	})
-	time.Sleep(time.Second)
-	if inboxNote(t, inbox) != inForm(testNote) {
-		t.Fatal(inbox.Got())
 	}
 }
 
@@ -420,14 +359,6 @@ func TestPushAtStartup(t *testing.T) {
 		l.inbox(id, inboxes[id].Socket)
 		sigs[id] = l.ready("claude", id)
 	}
-	// The receipt as v0.15.6 wrote it.
-	sig := sigs["fits"]
-	event, err := json.Marshal(map[string]any{"Receipt": sig.Receipt, "Client": "claude", "Writer": "alpha", "PID": 0, "Process": "", "At": sig.At,
-		"Hook": map[string]any{"hook_event_name": "Stop", "session_id": "fits", "turn_id": "", "transcript_path": sig.Hook.Path, "cwd": sig.Hook.Cwd, "tool_name": "", "tool_use_id": "",
-			"tool_input": nil, "tool_response": nil, "last_assistant_message": sig.Hook.Last, "stop_hook_active": false, "tool_target_is_remote": false}})
-	must(t, err)
-	write(t, l.runner().receiptPath("claude", "fits"), fmt.Sprintf(`{"Repo":"alpha","Client":"claude","Session":"fits","Key":%q,"Status":"ready","PromptTurn":"","Notice":%q,"Stop":%q,"Prompt":"0001-01-01T00:00:00Z","Ready":%q,"Note":%q,"Sources":["alpha"],"Event":%s}`,
-		sig.Receipt, noticeOf(sig), sig.At.Format(time.RFC3339Nano), sig.At.Format(time.RFC3339Nano), testNote, event))
 	l.claudePrompt("typed", "yes")
 	moved := rec{"type": "system", "subtype": "note", "timestamp": time.Now().Format(time.RFC3339Nano), "sessionId": "moved", "cwd": filepath.Join(l.root, "beta"), "isSidechain": false}
 	line, _ := json.Marshal(moved)
@@ -439,21 +370,21 @@ func TestPushAtStartup(t *testing.T) {
 	until(t, func() bool {
 		r, _, _ := l.statuses(sigs["fits"])
 		late, _, _ := l.statuses(sigs["typed"])
-		return r == "delivered" && late == "late"
+		movedStatus, _, _ := l.statuses(sigs["moved"])
+		return r == "delivered" && late == "late" && movedStatus == "delivered"
 	})
 	time.Sleep(time.Second)
+	// A session that moved to another folder still gets its note, since observation covers every folder.
 	for id, inbox := range inboxes {
 		want := 0
-		if id == "fits" {
+		if id == "fits" || id == "moved" {
 			want = 1
 		}
 		if n := len(inbox.Got()); n != want {
 			t.Errorf("%s: %d sends", id, n)
 		}
 	}
-	for _, id := range []string{"moved", "unended"} {
-		l.expect(sigs[id], "ready", "ready")
-	}
+	l.expect(sigs["unended"], "ready", "ready")
 	l.crash()
 	l.start()
 	time.Sleep(time.Second)
@@ -617,7 +548,7 @@ func TestPushChecksAgainAfterClaim(t *testing.T) {
 				case "pause":
 					must(t, l.disk.Pause("alpha", errors.New("a test")))
 				case "scope":
-					must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]any{"root": l.root, "sources": []string{"beta"}}))
+					must(t, privateJSON(filepath.Join(l.state, watch.ChoiceFile), map[string]any{"root": l.root, "sources": []string{"beta"}}))
 				case "prompt":
 					l.send("a", "later", "UserPromptSubmit", "")
 				}
@@ -891,7 +822,7 @@ func TestPromptPairingAndNoteTurns(t *testing.T) {
 		t.Run(start, func(t *testing.T) {
 			t.Parallel()
 			l := newLive(t)
-			l.grantAll()
+			l.rootSession()
 			first := user("", "outline the change")
 			if start == "note" {
 				l.chain("s1", append([]rec{first}, question()...)...)
@@ -916,7 +847,7 @@ func TestPromptPairingAndNoteTurns(t *testing.T) {
 	}
 }
 
-// AT13: with all sessions in scope, a turn outside Git is judged and gets its note, and a note follows its
+// AT13: with observation on, a turn outside Git is judged and gets its note, and a note follows its
 // session to another folder.
 func TestPushFollowsSession(t *testing.T) {
 	t.Parallel()
@@ -924,7 +855,7 @@ func TestPushFollowsSession(t *testing.T) {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
 			l := newLive(t)
-			l.grantAll()
+			l.rootSession()
 			plain := filepath.Join(l.base, "plain")
 			must(t, os.MkdirAll(plain, 0o700))
 			rel, err := filepath.Rel(l.root, plain)
@@ -960,30 +891,13 @@ func TestPushFollowsSession(t *testing.T) {
 	}
 }
 
-// AT14: what v0.15.6 saved for opt-in and local matches still loads. v0.15.6 wrote the files in testdata, with a
-// finding from the year 2100, so that it never expires.
-func TestOldOptInStateLoads(t *testing.T) {
-	t.Parallel()
-	l := newLive(t)
-	must(t, os.CopyFS(l.disk.Dir, os.DirFS(filepath.Join("testdata", "v0.15.6"))))
-	must(t, os.Rename(filepath.Join(l.disk.Dir, "missing-opt-ins.json"), filepath.Join(l.state, "watch", "missing-opt-ins.json")))
-	l.start()
-	if log := l.okW(nil, "log"); !strings.Contains(log, "status=local matches") || strings.Contains(log, "/gone") || strings.Contains(log, "opt-in") {
-		t.Fatal(log)
-	}
-	l.okW(nil, "close", "W-0123456789abcdef", "useful", "it helped")
-	if log := l.okW(nil, "log"); !strings.Contains(log, "verdict=useful") || !strings.Contains(log, "it helped") {
-		t.Fatal(log)
-	}
-}
-
 // liveRunner is a runner on the user's own client homes, with a store of the test's own. It gives the named
 // session's transcript.
 func liveRunner(t *testing.T, client, id string) (*runner, string) {
 	t.Helper()
 	env := os.Environ()
-	r := &runner{root: "/", state: t.TempDir(), claudeHome: agent.ClaudeHome(env), codexHome: agent.CodexHome(env), disk: watch.LiveStore{Dir: t.TempDir()}}
-	must(t, privateJSON(filepath.Join(r.state, watch.ScopeFile), map[string]string{"allRoot": "/"}))
+	r := &runner{state: t.TempDir(), claudeHome: agent.ClaudeHome(env), codexHome: agent.CodexHome(env), disk: watch.LiveStore{Dir: t.TempDir()}}
+	must(t, privateJSON(filepath.Join(r.state, watch.ChoiceFile), map[string]bool{"on": true}))
 	pattern := filepath.Join(r.claudeHome, "projects", "*", id+".jsonl")
 	if client == "codex" {
 		pattern = filepath.Join(r.codexHome, "sessions", "*", "*", "*", "rollout-*-"+id+".jsonl")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,8 +18,82 @@ import (
 	"time"
 
 	"github.com/queone/recue/internal/embed"
+	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/watch"
 )
+
+func serviceSocket(dir string) string {
+	return filepath.Join("/tmp", fmt.Sprintf("recue-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock")
+}
+
+// stopService stops the service behind socket, once it is sure which process that is. A service that is not
+// running is no error.
+func stopService(socket string) error {
+	path := filepath.Join(filepath.Dir(socket), "owner")
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	take := func() error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
+	if err = take(); !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+	var pid int
+	if _, err = fmt.Fscan(f, &pid); err != nil || pid <= 1 {
+		return errors.New("cannot identify the process of the running watch-service")
+	}
+	stop, err := watcherSignal(socket, pid)
+	if err != nil {
+		if e := take(); e == nil {
+			return nil
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	number := strconv.Itoa(pid)
+	command, err := exec.CommandContext(ctx, "ps", "-p", number, "-o", "command=").Output()
+	args := strings.TrimSpace(string(command))
+	exe, ok := strings.CutSuffix(args, " watch-service")
+	thisExe, _ := os.Executable()
+	if err != nil || !ok || (exe != thisExe && filepath.Base(exe) != "recue") {
+		if err = take(); err == nil {
+			return nil
+		}
+		return errors.New("the process that holds the lock is not a verified recue watch-service")
+	}
+	lsof, lookup := exec.LookPath("lsof")
+	if lookup != nil {
+		lsof = "/usr/sbin/lsof"
+	}
+	holders, err := exec.CommandContext(ctx, lsof, "-t", "-a", "-p", number, "--", path).Output()
+	if err != nil || strings.TrimSpace(string(holders)) != number {
+		if err = take(); err == nil {
+			return nil
+		}
+		return errors.New("cannot verify which process holds the watch-service lock")
+	}
+	if err = take(); !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+	if err = stop(); err != nil {
+		if e := take(); e == nil {
+			return nil
+		}
+		return err
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if err = take(); !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return errors.New("the running recue watch-service still holds its lock; stop it and retry")
+}
 
 type pilot struct {
 	setup
@@ -26,32 +101,32 @@ type pilot struct {
 	socket string
 }
 
+// liveSetup gives the store, watch/store in the state folder, and the service's socket.
 func liveSetup() (pilot, error) {
 	ws, e := watchSetup()
 	if e != nil {
 		return pilot{}, e
 	}
-	return activePilot(ws)
-}
-func (p pilot) scope() (watch.Scope, error) {
-	scope, err := watch.LoadScope(p.state, p.root)
-	if err == nil && p.root == "/" && scope.AllRoot == "" && len(scope.Sources) > 0 {
-		if root, e := rootDir(); e != nil || root != p.root {
-			return watch.Scope{}, watch.ErrScopeRoot
-		}
-	}
-	if err != nil && !errors.Is(err, watch.ErrScopeRoot) && p.disk.Paused() == "" {
-		if _, existing := os.Stat(filepath.Join(p.disk.Dir, "current")); existing == nil {
-			if pauseErr := p.disk.Pause("scope", errors.New("scope unavailable")); pauseErr != nil {
-				return scope, errors.Join(err, pauseErr)
-			}
-		}
-	}
-	return scope, err
+	dir := filepath.Join(ws.state, "watch", "store")
+	return pilot{ws, watch.LiveStore{Dir: dir}, serviceSocket(dir)}, nil
 }
 
-// promptOutcome is the event that a prompt hook queued, up to v0.17.0, to record what became of a ready note.
-const promptOutcome = "PromptOutcome"
+// scope reads the saved choice. An error means that observation is off.
+func (p pilot) scope() (watch.Scope, error) { return watch.LoadScope(p.state) }
+
+// choiceStamp names the version of the saved choice's file. Any write between two reads, such as off and then
+// on again, gives another stamp.
+func (p pilot) choiceStamp() string {
+	info, err := os.Stat(filepath.Join(p.state, watch.ChoiceFile))
+	if err != nil {
+		return ""
+	}
+	var inode uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = st.Ino
+	}
+	return fmt.Sprint(inode, info.Size(), info.ModTime().UnixNano())
+}
 
 // graceTime is how long the service stays with no recue mcp program connected, no followed session running and no
 // job, so a session that opens soon finds it.
@@ -61,13 +136,14 @@ const graceTime = 30 * time.Second
 // service that was stopping.
 const greeting byte = 1
 
-// observes reports whether the saved scope lets the service watch anything.
+// observes reports whether observation is on.
 func (p pilot) observes() bool {
 	scope, err := p.scope()
-	return err == nil && watches(scope)
+	return err == nil && scope.On
 }
 
-func watches(s watch.Scope) bool { return s.AllRoot != "" || len(s.Sources) > 0 }
+// errOff ends a job that finds observation turned off. It is no failure.
+var errOff = errors.New("observation is off")
 
 // startService starts exe's watch service as a process of its own, in no terminal and no session of the caller. A
 // second service exits at once. ended gives the process's result, if the caller lives that long.
@@ -80,25 +156,6 @@ func startService(exe string) (ended <-chan error, err error) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	return done, nil
-}
-
-// retiredHook is what recue hook does for a session or settings file that still calls it: it starts the service
-// and nothing else. It gives no error, because a prompt hook that fails can block the user's prompt.
-func retiredHook(in io.Reader) {
-	// The payload is read only so that the caller can write all of it, and a caller can leave its end open.
-	read := make(chan struct{})
-	go func() { _, _ = io.Copy(io.Discard, in); close(read) }()
-	select {
-	case <-read:
-	case <-time.After(time.Second):
-	}
-	p, err := liveSetup()
-	if err != nil || !p.observes() {
-		return
-	}
-	if exe, err := os.Executable(); err == nil {
-		_, _ = startService(exe)
-	}
 }
 
 func privateEndpoint(socket string) error {
@@ -179,7 +236,7 @@ func (r *runner) hold(con net.Conn, log timingLog) {
 }
 
 func (p pilot) serve() error {
-	if s, e := p.scope(); e != nil || !watches(s) {
+	if s, e := p.scope(); e != nil || !s.On {
 		return e
 	}
 	if e := os.MkdirAll(p.disk.Dir, 0700); e != nil {
@@ -220,14 +277,11 @@ func (p pilot) serve() error {
 		}
 		return d
 	}
-	// A previous process's open stops cannot be used to publish a result. Its session records, the hook-made
-	// ones of v0.11.0 included, end here; the follower makes each again from its transcript.
+	// A previous process's open stops cannot be used to publish a result. Its session records end here; the
+	// follower makes each again from its transcript.
 	// A send that was still running then has no known result.
 	found := map[string]string{}
 	if e = traced("startup").Update(func(d *watch.LiveData) error {
-		if err := d.StartPilot(); err != nil {
-			return err
-		}
 		for id, n := range d.Notices {
 			if n.TurnStatus == "sending" {
 				settleNotice(d, n, noteUnconfirmed)
@@ -272,8 +326,7 @@ func (p pilot) serve() error {
 	scopeKey := ""
 	lastGeneration := ""
 	var observedClients map[string]watch.Client
-	// The first push follows the first drain, which records what an older prompt hook did, so what is still ready
-	// can be pushed. Each later one tries what still waits, on a clock that no other work moves.
+	// The first push follows the first drain, so what is still ready can be pushed. Each later one tries what still waits, on a clock that no other work moves.
 	var lastPush time.Time
 	var pushing atomic.Bool
 	push := r.pushReady
@@ -310,11 +363,11 @@ func (p pilot) serve() error {
 		lastCheck = time.Now()
 		scope, e := p.scope()
 		if e != nil {
-			// An unreadable file suspends access. Only a valid scope may purge data.
+			// A choice that cannot be read suspends access and removes nothing.
 			if scopeKey != "invalid" {
 				if err := p.disk.Update(func(d *watch.LiveData) error {
-					d.SkipOpen(time.Now(), "scope unavailable")
-					d.Incomplete = "scope unavailable"
+					d.SkipOpen(time.Now(), "the saved choice cannot be read")
+					d.Incomplete = "the saved choice cannot be read"
 					return nil
 				}); err != nil {
 					return err
@@ -326,7 +379,7 @@ func (p pilot) serve() error {
 			}
 			continue
 		}
-		key := scope.AllRoot + "\x00" + strings.Join(scope.Sources, "\x00")
+		key := fmt.Sprint(scope.On)
 		gen, e := os.ReadFile(filepath.Join(p.disk.Dir, "current"))
 		if e != nil {
 			return e
@@ -341,8 +394,8 @@ func (p pilot) serve() error {
 		}
 		// A session ends when its client no longer reports it running, once no judgement is in flight.
 		var dead []string
-		for id, c := range observedClients {
-			if _, running := follow.running[id]; !scope.Allows(c.Repo) || !running && r.jobs.Load() == 0 {
+		for id := range observedClients {
+			if _, running := follow.running[id]; !running && r.jobs.Load() == 0 {
 				dead = append(dead, id)
 			}
 		}
@@ -355,7 +408,7 @@ func (p pilot) serve() error {
 				for _, id := range dead {
 					d.End(id, time.Now())
 				}
-				d.Expire(scope, time.Now())
+				d.Expire(time.Now())
 				return nil
 			}); e != nil {
 				return e
@@ -364,9 +417,9 @@ func (p pilot) serve() error {
 		}
 		if r.jobs.Load() > 0 {
 			busy = time.Now()
-		} else if watches(scope) && (r.conns.Load() > 0 || follow.relevant(&r, scope)) {
+		} else if scope.On && (r.conns.Load() > 0 || follow.live()) {
 			busy = time.Now()
-		} else if !pushing.Load() && (!watches(scope) || time.Since(busy) >= grace) {
+		} else if !pushing.Load() && (!scope.On || time.Since(busy) >= grace) {
 			break
 		}
 	}
@@ -380,31 +433,23 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 	if e != nil {
 		return e
 	}
+	if !scope.On {
+		return nil
+	}
 	paused := r.disk.Paused() != ""
-	if paused && sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" && sig.Hook.Event != promptOutcome {
+	if paused && sig.Hook.Event != "SessionStart" && sig.Hook.Event != "UserPromptSubmit" {
 		return nil
 	}
 	var v *watch.Version
 	record := func(d *watch.LiveData) error {
-		d.Expire(scope, time.Now())
-		if n, ok := d.Notices[sig.Notice]; ok && n.TurnStatus == "ready" && n.Session == sig.Hook.ID && (sig.Outcome == "late" || sig.Outcome == "delivered" || sig.Outcome == "closed") {
-			n.TurnStatus = sig.Outcome
-			if sig.Outcome == "delivered" {
-				n.Offered, n.Displayed = sig.At, sig.At
-			}
-			d.Notices[n.ID] = n
-			d.Counts[sig.Outcome]++
-		}
-		if sig.Hook.Event == promptOutcome {
-			return nil
-		}
+		d.Expire(time.Now())
 		var err error
-		v, err = d.Observe(r.root, scope, sig)
+		v, err = d.Observe(scope, sig)
 		return err
 	}
 	// A paused event recovers and records in one transaction, so its reply waits for one rewrite.
-	if paused && sig.Hook.Event != promptOutcome {
-		e = traced("record").Recover(scope, time.Now(), record)
+	if paused {
+		e = traced("record").Recover(time.Now(), record)
 	} else {
 		e = traced("record").Update(record)
 	}
@@ -416,9 +461,10 @@ func (r *runner) observe(sig watch.Signal, traced func(step string) watch.LiveSt
 		go func() {
 			defer r.jobs.Add(-1)
 
-			if e := r.work(v, sig); e != nil {
-				reason := fmt.Errorf("%s: %w", watch.RepoOf(r.root, sig.Hook.Cwd), e)
-				_ = r.disk.Pause(watch.RepoOf(r.root, sig.Hook.Cwd), e)
+			if e := r.work(v, sig); e != nil && !errors.Is(e, errOff) {
+				source := watch.NewScope(true).RepoOf(sig.Hook.Cwd)
+				reason := fmt.Errorf("%s: %w", source, e)
+				_ = r.disk.Pause(source, e)
 				_ = r.disk.Update(func(d *watch.LiveData) error {
 					d.SkipOpen(time.Now(), "incomplete coverage")
 					d.Incomplete = reason.Error()
@@ -462,7 +508,7 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 	// a snapshot taken before that decision would restore the evidence it removed.
 	var idx watch.LiveData
 	for {
-		idx, e = watch.Refresh(snap, r.root, r.claudeHome, r.codexHome, scope, emb, start)
+		idx, e = watch.Refresh(snap, r.claudeHome, r.codexHome, scope, emb, start)
 		if e != nil {
 			return e
 		}
@@ -471,20 +517,15 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 			if e != nil {
 				return e
 			}
-			if scope.AllRoot != now.AllRoot || !slices.Equal(scope.Sources, now.Sources) {
-				return errors.New("scope changed during catch-up")
+			if !now.On {
+				return errOff
 			}
-			for _, src := range idx.Sources {
-				if !now.Allows(src) {
-					return errors.New("repository left scope during catch-up")
-				}
-			}
-			d.Paired, d.TrailEntries = idx.Paired, idx.TrailEntries
+			d.TrailEntries = idx.TrailEntries
 			d.Sources = idx.Sources
 			d.SourcePaths = idx.SourcePaths
 			d.Compass, d.Positions, d.SourceHashes, d.Info = idx.Compass, idx.Positions, idx.SourceHashes, idx.Info
 			d.Catchup = time.Since(start)
-			if err := d.PublishTrail(idx, r.root, time.Now()); err != nil {
+			if err := d.PublishTrail(idx, time.Now()); err != nil {
 				return err
 			}
 			d.SourceDirs, d.SourceTurns = idx.SourceDirs, idx.SourceTurns
@@ -507,25 +548,15 @@ func (r *runner) work(v *watch.Version, sig watch.Signal) error {
 	return e
 }
 
-// An offline scope edit takes effect on the next reader, even if no client is alive
-// to start the daemon. A missing or invalid scope revokes all access.
+// reconcile applies the 30-day limit, even when no service runs.
 func (p pilot) reconcile() error {
 	if _, e := os.Stat(filepath.Join(p.disk.Dir, "current")); errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
-	err := p.disk.Update(func(d *watch.LiveData) error {
-		s, e := p.scope()
-		if e != nil {
-			return e
-		}
-
-		d.Expire(s, time.Now())
+	return p.disk.Update(func(d *watch.LiveData) error {
+		d.Expire(time.Now())
 		return nil
 	})
-	if errors.Is(err, errUnchanged) {
-		return nil
-	}
-	return err
 }
 
 var errUnchanged = errors.New("unchanged")
@@ -567,20 +598,20 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		if len(pos) < 3 {
 			return usageError{"usage: recue missed PLAN SOURCE EVIDENCE"}
 		}
-		scope, e := p.scope()
+		plan, e := filepath.Abs(pos[0])
 		if e != nil {
 			return e
 		}
-		if !scope.Allows(pos[1]) {
-			return errors.New("evidence source is outside watch scope")
-		}
-		plan := filepath.Clean(pos[0])
 		repo, isPlan := watch.PlanRepo(plan)
-		if !isPlan || !scope.Allows(repo) {
-			return errors.New("plan is outside watch scope")
+		if !isPlan {
+			return usageError{"PLAN must be an AC's path, such as REPO/gavel/ac3-name.md; see: recue help"}
+		}
+		source, e := filepath.Abs(pos[1])
+		if e != nil {
+			return e
 		}
 		return p.disk.Update(func(d *watch.LiveData) error {
-			d.Misses = append(d.Misses, watch.Miss{Plan: plan, Repo: repo, Source: pos[1], Evidence: strings.Join(pos[2:], " "), Time: time.Now()})
+			d.Misses = append(d.Misses, watch.Miss{Plan: plan, Repo: repo, Source: source, Evidence: strings.Join(pos[2:], " "), Time: time.Now()})
 			d.Counts["missed"]++
 			return nil
 		})
@@ -593,13 +624,6 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			if !ok {
 				return errors.New("unknown watcher notice")
 			}
-			scope, e := p.scope()
-			if e != nil {
-				return e
-			}
-			if !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) {
-				return errors.New("notice outside current scope")
-			}
 			if n.Verdict != "" {
 				return errors.New("watcher notice already has a verdict")
 			}
@@ -610,6 +634,11 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			return nil
 		})
 	case "log":
+		if _, e := p.scope(); e != nil {
+			fmt.Fprintln(stdout, "observation is off:", e)
+		} else if !p.observes() {
+			fmt.Fprintln(stdout, "observation is off; run recue install and answer on to start it")
+		}
 		if err := p.listTurns(stdout); err != nil {
 			return err
 		}
@@ -640,14 +669,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 		for _, k := range keys {
 			fmt.Fprintf(stdout, "%s: %d\n", k, d.Counts[k])
 		}
-		scope, e := p.scope()
-		if e != nil {
-			return e
-		}
 		for _, n := range d.Notices {
-			if !scope.Allows(n.Repo) || !scope.Allows(n.GoalRepo) {
-				continue
-			}
 			verdict := n.Verdict
 			if verdict == "" {
 				verdict = "unknown"
@@ -655,9 +677,6 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "%s %s verdict=%s opened=%s", n.ID, n.AC, verdict, n.Opened.Local().Format(time.DateTime))
 			if n.TurnStatus != "" {
 				fmt.Fprintf(stdout, " status=%s", n.TurnStatus)
-			}
-			if !n.Displayed.IsZero() {
-				fmt.Fprintf(stdout, " display delay=%s", n.Displayed.Sub(n.Opened).Round(time.Millisecond))
 			}
 			if !n.Closed.IsZero() {
 				fmt.Fprintf(stdout, " closed=%s", n.Closed.Local().Format(time.DateTime))
@@ -668,7 +687,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			fmt.Fprintln(stdout)
 		}
 		for _, st := range d.Stops {
-			if scope.Allows(st.Repo) && st.Outcome != "" {
+			if st.Outcome != "" {
 				fmt.Fprintf(stdout, "%s %s opened=%s", st.AC, st.Outcome, st.Opened.Local().Format(time.DateTime))
 				if !st.Closed.IsZero() {
 					fmt.Fprintf(stdout, " closed=%s", st.Closed.Local().Format(time.DateTime))
@@ -680,9 +699,7 @@ func liveCommand(cmd string, pos []string, stdout io.Writer) error {
 			}
 		}
 		for _, m := range d.Misses {
-			if scope.Allows(m.Repo) && scope.Allows(m.Source) {
-				fmt.Fprintf(stdout, "missed %s from %s: %q\n", m.Plan, m.Source, m.Evidence)
-			}
+			fmt.Fprintf(stdout, "missed %s from %s: %q\n", m.Plan, m.Source, m.Evidence)
 		}
 	}
 	return nil

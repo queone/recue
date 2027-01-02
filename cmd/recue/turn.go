@@ -13,7 +13,9 @@ import (
 )
 
 func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.LiveData, scope watch.Scope, emb embed.Embedder) error {
-	repo := scope.RepoOf(r.root, sig.Hook.Cwd)
+	// A choice written during the search or the call, even off and then on again, withholds the call and the note.
+	choice := r.choiceStamp()
+	repo := scope.RepoOf(sig.Hook.Cwd)
 	reply := idx.CompletedTurn(sig)
 	if idx.Incomplete != "" || reply == nil || !scope.Allows(repo) {
 		return r.finishTurn(sig, "no verified turn")
@@ -22,7 +24,7 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 		return r.finishTurn(sig, "no question")
 	}
 	turn := watch.Version{AC: "completed turn", Repo: repo, Writer: sig.Writer, Session: sig.Hook.ID, Time: reply.Time, Text: "User message:\n" + reply.Context + "\nAgent reply:\n" + reply.Full}
-	matches, err := idx.TurnMatches(r.root, turn, plan, scope, emb)
+	matches, err := idx.TurnMatches(turn, plan, scope, emb)
 	if err != nil {
 		return err
 	}
@@ -49,7 +51,7 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 	refs = append(refs, watch.Ref(*reply))
 	valid := func(d *watch.LiveData) bool {
 		allowed, err := r.scope()
-		return err == nil && allowedSources(allowed, sources) && r.disk.Paused() == "" && d.Incomplete == "" && d.GoalsCurrent(refs, r.root, allowed) && (plan == nil || watch.StillCurrent(r.root, *plan))
+		return err == nil && allowed.On && r.choiceStamp() == choice && allowedSources(allowed, sources) && r.disk.Paused() == "" && d.Incomplete == "" && d.GoalsCurrent(refs, allowed) && (plan == nil || watch.StillCurrent(*plan))
 	}
 	claim := func() error {
 		return r.disk.Update(func(d *watch.LiveData) error {
@@ -64,7 +66,7 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 		})
 	}
 	r.judges.Lock()
-	f, why, _, err := judgeWith(r.store, r.root, turn, matches, "turn", claim)
+	f, why, _, err := judgeWith(r.store, turn, matches, "turn", claim)
 	r.judges.Unlock()
 	if errors.Is(err, errClosed) {
 		return r.finishTurn(sig, "claim closed")

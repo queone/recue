@@ -9,8 +9,8 @@ or starts a session in a repository.
 
 ## System Summary
 
-Today recue follows each session's transcript and pushes its notes, and each session keeps it running, as
-Behavior describes. `## Product Direction` also drops the choice of folders.
+recue follows each session's transcript and pushes its notes, and each session keeps it running, as
+Behavior describes. Observation is on or off; on covers every interactive session on the Mac.
 
 A changed AC or plan idea, or an agent's question or approval stop, finds earlier goals by local
 embeddings. One read-only Claude call, the judge, decides whether a match bears on the choice. A finding
@@ -26,7 +26,8 @@ late. `recue log` sums the judge's calls, refusals and spend, and the watcher's 
 ## Major Components
 
 - `cmd/recue`: the CLI, the watcher service and the program each session runs, the backtest, and the judge with its limits.
-- `internal/watch`: compass, trail, matching, the judge's prompts and checks, scope, and the live store.
+- `internal/watch`: compass, trail, matching, the judge's prompts and checks, the on or off choice, and the
+  live store.
 - `internal/push`: the senders that put a note into a running Claude or Codex session.
 - `internal/embed`: the local embeddings.
 - `internal/agent`: the read-only Claude call, the session variables it drops, the agent homes, and each
@@ -54,7 +55,7 @@ user types.
 The name `recue` holds CUE, Contextual Understanding Engine: it cues a session again with what other
 sessions learned.
 
-recue is becoming one session watcher: a single service that reads and keeps every interactive Claude
+recue is one session watcher: a single service that reads and keeps every interactive Claude
 Code and Codex session on the Mac, whatever its folder, and puts a cited note into a session when
 another session's work bears on a choice that session faces. It stays read-only and advisory.
 `plan.md` tracks the work.
@@ -64,28 +65,31 @@ another session's work bears on a choice that session faces. It stays read-only 
 - Unit: each session, keyed by its session ID. A launch folder is not an identity, since a session
   can move between folders. Each message and file write takes its repository from its own folder or
   written path.
-- Scope: every interactive session on the Mac, whatever its folder. recue leaves out `codex exec`
-  runs, such as review sessions, plus subagents and scratch sessions.
-- Indexes:
+- Choice: observation is on or off, asked at install. On covers every interactive session on the Mac,
+  past and future, whatever its folder. recue leaves out `codex exec` runs, such as review sessions,
+  Claude `-p` runs, subagents and scratch sessions. Off reads and judges nothing, and keeps the saved
+  findings and verdicts.
+- Two indexes:
   - trail: what sessions said and did, plus every AC and plan-idea version. It is the record of work.
   - compass: the user's messages, each paired with the agent message it answers. It is the record of
     where the user wants to go.
 - Discovery: running Claude sessions come from Claude Code's per-process session files, which are not
   documented. Running Codex sessions come from the writer locks that Codex holds while a thread is
   loaded. Past sessions come from the transcripts.
-- Observation: both clients append to their transcripts as each message happens. recue follows them
+- Following: both clients append to their transcripts as each message happens. recue follows them
   with file-change events, with no polling and no hooks.
-- Triggers: a new or changed AC or plan idea searches compass and other repositories' plan ideas. An
+- Two triggers: a new or changed AC or plan idea searches compass and other repositories' plan ideas. An
   agent turn that ends with a question or an approval stop searches trail. Both leave out the
   receiving session and any later evidence.
-- Matching: local embeddings, so no text leaves the Mac for this step. Shared, repository-qualified
-  IDs and paths fill up to two of five slots, and similarity fills the rest. No score floor applies.
-- Judge: one Claude call per trigger reads the turn and its five matches. It decides whether a match
-  bears on the choice, whether it is still true, and whether the receiving agent already knows it.
+- Matching: shared IDs, then similarity. Local embeddings keep the text on the Mac for this step. Shared,
+  repository-qualified IDs and paths fill up to two of five slots, and similarity fills the rest. No score
+  floor applies.
+- Judge: one capped Claude call per trigger reads the turn and its five matches. It decides whether a
+  match bears on the choice, whether it is still true, and whether the receiving agent already knows it.
   At most 30 calls a day; raise the cap only if `recue log` shows refusals in normal use. recue checks
   that every quote in the answer exists.
-- Delivery: a note goes to an inbox under the session ID. The note tells the agent to show it and wait
-  before acting on the user's choice. A note ready only after the user replies is late.
+- Delivery: a note goes into each session's inbox, under its session ID. The note tells the agent to show
+  it and wait before acting on the user's choice. A note ready only after the user replies is late.
   - Claude Code: recue writes the note as one JSON line to the session's inbox socket, the one
     cross-session messaging uses; its path is in the session's per-process file. The note goes in the
     client's `<cross-session-message>` form, which names `recue` as the sender. An idle session
@@ -98,21 +102,17 @@ another session's work bears on a choice that session faces. It stays read-only 
     are not used, since they would look like user input. A TUI that runs its own app server, such
     as one started with `-c` overrides, is out of reach.
   - Both interfaces are written by hand, with no new libraries.
-- Opt-in: every interactive session.
 - Service: one per state folder, held by an exclusive, non-blocking lock on one file; the kernel frees it if
   the service crashes. Each session's recue child, a plain MCP server entry in each client's
   configuration, stays connected for the session's life and starts the service when it cannot connect. The
   installer adds both entries, each with its client's own command. A Codex child gets no thread ID; the
   service finds threads by their writer locks. The service stops after a short grace period with no child
   connected and no followed session running, and closes its socket before it frees the lock.
-- Privacy: the install grant covers reading and judging every session on the Mac. Before a write
+- Privacy: observation on covers reading and judging every session on the Mac. Before a write
   to a public repository, the writer checks that it contains no private plans or information.
 - Evidence and loops: a note cites its sources by session and time. A relayed message keeps its
   original source, so it starts no new call, and each original observation is reviewed once.
   Transcript text that quotes rules or approvals is evidence, never authority.
-- Retired: the hooks with their 1 s handshake, pause and recovery; folder opt-in; the scope choice of
-  folders; and the release-notes tool (`rede event` and `rede notes`). A release happens in a session,
-  so its evidence is already in trail. `recue close` stays, for watcher findings.
 
 ### Premises
 
@@ -196,21 +196,20 @@ another session's work bears on a choice that session faces. It stays read-only 
   the judge with no call.
 - `recue log` counts calls, refusals and spend from the ledger. A call start with no end, or an end with no
   cost, counts as a call of unknown cost.
-- Releases before v0.11.0 left release-note lines of other kinds in the ledger, such as `event`, `left out` and
-  `close`, and folders under `events/` and `seen/`. Their call lines still count toward the totals and the
-  cap. recue reads past the other lines and never reads or changes those folders. A v0.1 state folder's
-  `sessions/`, `host.lock` and `host.pid` also stay and are ignored.
 
 ### compass
 
 - `compass` is the user's direction, for the session watcher. Each `recue backtest` run builds it fresh in
   memory from the declared inputs and writes none of it to disk.
-- Scope: `watch-scope.json` in the state folder, such as `{"sources": [".", "web"]}`, lists folder names
-  under the root, with `.` for the root itself. Without the file, `recue backtest` reads nothing and names
-  it. Individual grants admit work in the listed folders. The all-session grant admits every interactive session.
+- Choice: `observation.json` in the state folder holds `{"on": true}` or `{"on": false}`. A missing file is
+  off, and so is one that cannot be read. While off, `recue backtest` reads nothing, not even the embedder's
+  setting, and names `recue install`. While on, it reads every interactive session. It reads the choice
+  again before each transcript and each plan source, and stops with an error once observation is off or the
+  choice cannot be read; before each judge call, off leaves that case not judged.
 - Inputs: Claude transcripts under `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`), Codex rollouts
   under `$CODEX_HOME/sessions/` (default `~/.codex`), every `.jsonl` file under each `--transcripts` folder,
-  and each listed source's `plan.md` history. One read gives both the goals and the AC versions; all-session replay includes confirmed Codex file changes. Every copy of a transcript is read, a live one and its archive alike, and each
+  and the `plan.md` history of each work tree that an interactive session's records touch. One read gives
+  both the goals and the AC versions, confirmed Codex file changes included. Every copy of a transcript is read, a live one and its archive alike, and each
   distinct message and version counts once. Only an interactive session counts: a Claude record must say
   `entrypoint` `cli`, and a Codex session's metadata must name the terminal client (`codex-tui` or
   `codex_cli_rs`) or the desktop app (`Codex Desktop`), started from `cli` or `vscode`, and not as a
@@ -222,11 +221,10 @@ another session's work bears on a choice that session faces. It stays read-only 
   with no content, or with content that is neither text nor a list of blocks that each hold the fields recue
   reads; a session folder that is not an absolute path; a Codex session without its client or source, or an
   item without its type; a line with no type; a link to a folder inside a walked folder, which is not
-  followed; a `--transcripts` path that is missing or not a folder; a listed source that is missing; and a
-  listed source whose `plan.md` history Git cannot read. Only a folder with no `.git` entry in it or above
+  followed; a `--transcripts` path that is missing or not a folder; and a plan source whose `plan.md` history
+  Git cannot read. Only a folder with no `.git` entry in it or above
   its real path has no history. Blank lines, and a missing Claude `projects` folder or Codex `sessions`
-  folder, are no cause: they mean no history. A transcript whose session's folder is outside the root or `sources` is no input, so its
-  problems do not count. Every cause prints before anything else can stop the run. Other record types are read only for their time. A last line with no
+  folder, are no cause: they mean no history. Every cause prints before anything else can stop the run. Other record types are read only for their time. A last line with no
   newline is read when it parses; when it does not, it is an append still being written in a live
   transcript, and a cause in an archive. A transcript that expired before the user archived it is unknown,
   not a cause.
@@ -256,22 +254,23 @@ another session's work bears on a choice that session faces. It stays read-only 
   incomplete inputs, or past the limit, ends with `verdict: inconclusive` and the reason, with or without
   `--cases`.
 
-### Watcher installation and scope
+### Watcher installation and the on or off choice
 
 The Go bootstrap copies its binary to GOBIN or the first GOPATH's bin folder. For each client found on PATH, it
 adds a user-level MCP server entry named `recue`, which runs `recue mcp`, with the client's own `mcp add` command.
-The entry binds the state and client homes to absolute paths, and the root for individual grants.
+The entry binds `RECUE_STATE`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to absolute paths, and nothing else.
 A private install.json in the user's local recue data folder remembers those paths for future installs.
 A retry picks up missing clients. It replaces recue's own older entry, keeps an equal one, and leaves and reports
 another program's entry of that name. When Claude Code refuses the new entry, install tries to put the older one back, and says so if that fails. Claude Code keeps user entries in its configuration folder when
 `CLAUDE_CONFIG_DIR` is set, even to the default folder, and in the home folder otherwise. So its command gets that
 variable as the install shell has it; when the shell has none, it gets a saved folder that is not the default.
 
-Once a client has its entry, the installer removes the five hooks that recue registered in Claude Code's
-settings.json and Codex's hooks.json up to v0.17.0. It keeps every other hook, and a recue hook that someone
-changed, which it reports. A client that did not get its entry keeps its hooks. Codex's saved trust for the removed
-hooks stays in its configuration and does nothing. `recue hook` remains for a session or settings file that still
-calls it, and a custom recue hook keeps working that far: it starts the service, prints nothing and exits 0, because a prompt hook that fails blocks the prompt.
+The installer asks whether observation is on or off, and says that on reads past and future sessions in any
+folder and that their evidence can go to judge calls. Enter keeps the saved choice; a new install starts off.
+Another answer exits nonzero and changes no choice, client entry or service; an upgrade has already replaced the
+binary by then. With Enter, a saved choice that cannot be read makes install exit nonzero and name it; an answer of
+`on` or `off` replaces it. The answer goes to `observation.json` in the state folder. Off stops the running service at once and
+keeps the saved data. Install changes no client hook.
 
 With observation on, the installer then stops the running service and starts the new one. It first checks the
 socket's peer, the command and the lock's holder. It waits for the new one to answer, for up to a minute, and exits nonzero
@@ -283,7 +282,7 @@ evidence goes to the probe. The diagnostic exits nonzero unless it produces a fi
 from a child that passed the Metal check, on Apple Silicon. A missing part can be downloaded; a part that
 differs from its pin is named with the command to remove it, and setup leaves it alone.
 
-After scope selection, the installer asks once before downloading missing parts: the `llama.cpp`
+After the choice, the installer asks once before downloading missing parts: the `llama.cpp`
 b13368 macOS archive from GitHub and the model file from Hugging Face, each over HTTPS with a deadline.
 It rejects a body shorter or longer than its pinned size or with another SHA-256. From the archive it
 keeps only the pinned libraries and their license, under the names the libraries load, and skips every
@@ -293,32 +292,35 @@ continues with the clients. An approved setup failure exits nonzero and each cli
 separately.
 Sign-in remains under the user's control.
 
-An explicit sources array keeps its folder semantics. An empty array turns observation off.
-The saved `allRoot` choice admits all interactive sessions, including non-Git folders. Its old path
-locates the first upgrade's store; it never limits observation. The watcher and backtest discover
-plan sources from eligible records. Git identifies the containing work tree. A message outside Git
+The watcher and backtest discover plan sources from the records of interactive sessions. Git identifies the
+containing work tree; a folder outside Git is its own source. A message outside Git
 keeps its session and folder. A write belongs to its target work tree. Linked work trees share a
 repository for excluding a plan's own ideas. Standalone replay resolves the paths it sees today.
 A backtest case can name the absolute AC path; a relative path must identify one file. Judge
 metadata uses distinct work-tree labels and relative citations. Evidence text stays verbatim.
 
-On first use the upgrade stops the verified legacy owner and upgrades the original store to schema 2.
-The active-store marker points to its receipts, queue and feedback. A concurrent session uses the
-same store and service. The ledger keeps started calls, even when shutdown interrupts one. Earlier
-binaries cannot load schema 2. A narrower grant rechecks sources and removes excluded evidence.
+The live store is `watch/store` in the state folder, and the service's socket and lock follow from that path.
+A store segment must open with `recue-seg1` and hold schema 2; recue reads no other form. A concurrent
+session uses the same store and service. The ledger keeps started calls, even when shutdown interrupts one.
+
+While observation is off, only the 30-day limit removes saved data. An aged sent finding keeps its ID and
+verdict and loses its quotes and reason; an aged unsent finding or missed connection goes. `recue log`,
+`recue close` and `recue missed` keep working. `recue log` says that observation is off, and why when the
+choice cannot be read, and lists running sessions without reading a transcript. Turning observation on again
+reads the turns written while off as history, with no judge call for them.
 
 ### Live session findings
 
 Compass holds user direction paired with the preceding visible agent reply. Trail holds
 agent messages, confirmed AC versions and plan-file ideas with their revisions. The AC
-belongs to the allowed work tree containing its target. Its writer keeps its own source.
+belongs to the work tree containing its target. Its writer keeps its own source.
 A turn-end search uses the final reply and the user input it answers against other
 sessions' trail. At a plan stop, the plan also searches compass and effective plan-file
 ideas. Earlier evidence must come from outside the recipient session. At most two of five distinct matches can share a qualified
 ID or path. Select the newest exact hit and the best remaining exact hit by similarity.
-Fill remaining slots by window similarity. A path needs a file extension or must exist
-under the root. A turn is searched
-and judged when its final reply asks a question or ends at an approval stop, in every session the scope covers.
+Fill remaining slots by window similarity. A path needs a file extension or must exist.
+A turn is searched and judged when its final reply asks a question or ends at an approval stop, in every
+interactive session while observation is on.
 The shared daily cap
 is 30 calls. One decision gets at most one call under the common
 call ledger and budget. A note needs exact quotes from the decision and its source.
@@ -340,9 +342,7 @@ in a transcript only after complete lines. It reads a transcript
 again from its start when the file is replaced or shorter, or when its header or the bytes
 before its place changed. Reading stops before a line that is not a valid record or lacks a
 required field, and the service logs it. An event the store fails to record pauses
-observation; the next prompt recovers from the transcripts. A saved
-place keeps no reply text or write input from a folder outside the allowed repositories, and
-a narrower grant removes what it no longer admits at the next scan. A turn that ended before the service's first scan after it started is history and
+observation; the next prompt recovers from the transcripts. A turn that ended before the service's first scan after it started is history and
 gets no judge call. A turn end is recorded, with its event, in its session's receipt before
 it is judged, so a restart judges a recorded turn once. A call whose start is in the ledger
 is never made again. A session record ends when its client no longer reports it running and
@@ -353,18 +353,16 @@ nothing, holds one connection to the service, and ends when the client closes it
 to, it starts one and tries again, after 250 ms at first and up to 30 s. With observation off it starts none. The
 service holds an exclusive lock on one file beside its socket, so a second one exits at once. It writes one byte to
 each connection it takes, so a program can tell a service that is stopping from one that runs. It ends after 30 s
-with no program connected, no judge call, and no running session that started in, or last worked in, an allowed
-repository. Turning observation off ends it as soon as no judge call runs. It closes its socket before the lock is free.
+with no program connected, no judge call, and no followed session running. Turning observation off ends it as soon as no judge call runs. It closes its socket before the lock is free.
 
 Each message counts for the repository its own line names: Claude's per-line folder and
-Codex's turn folder. A write from an allowed folder counts for the repository of the written
-path. The folder a
+Codex's turn folder. A write counts for the repository of the written path. The folder a
 session started in decides nothing else. A Codex turn's lines wait for its folder; a turn
 that ends with none counts for no repository.
 
 The service pushes a ready note itself. Just before the send it reads the transcript after the turn's own end
 record. If the user has typed since, the note is late and is not sent. If that record is missing, the
-session's folder left the scope, the session is not running exactly once, or its socket is unsafe, the note
+session's folder is unknown, the session is not running exactly once, or its socket is unsafe, the note
 stays ready, and the service tries all such notes again every 30 s, side by side. It is late once the user types or a newer turn ends. A socket is safe when the user owns it and its folder, and no one else can
 write there. Processes of the same user are trusted.
 
@@ -379,7 +377,7 @@ then the finding become `sending` before the send. The result makes both `delive
 client surely did not take the note, or `unconfirmed` when that is unknown. An unconfirmed note is never sent
 again. The finding decides after a crash: one left at `sending` becomes `unconfirmed`, and one still ready is
 pushed when the service starts. A newer turn's receipt is never changed by an older send. A pushed finding
-records when it was sent. Only findings that a prompt hook gave, up to v0.17.0, also record a display.
+records when it was sent.
 
 Every new note opens with a header line, its local time and `recue private-origin`. The question, the open choice, the gap
 and the evidence follow, one line each. The last line tells the agent to show those lines once, wait for the
@@ -390,13 +388,13 @@ The terminal then shows the header and folds the rest; the agent still gets the 
 messages. The form is not in the client's public documentation. A version without it would show the tags and
 that text. Codex shows nothing until the agent does.
 
-A user message or a reply that holds the header's time and name, or the `[recue private-origin]` that notes
-opened with up to v0.16.0, is never evidence. A reply that shows a note and answers another request is left out
+A user message or a reply that holds the header's time and name, or the `[recue private-origin]` that older notes
+opened with, is never evidence. A reply that shows a note and answers another request is left out
 whole.
 
 The prompt's arrival sets the deadline: a late note cannot enter a later prompt. A note follows its
-session into any folder the scope covers. The turn that a pushed note starts holds no user words, so it is
-not judged and cannot cause another note. The install grant applies at search, send and delivery. `recue log`
+session into any folder. The turn that a pushed note starts holds no user words, so it is
+not judged and cannot cause another note. The saved choice applies at search, send and delivery: while off, none of them happens. `recue log`
 shows the turn status without requiring the user to read the note.
 
 Each verified Claude write or Codex turn can open one decision. The service
@@ -404,11 +402,11 @@ remembers that identity across restart. A late Claude write event adds evidence
 for a future stop. It cannot close an open decision. A refresh that started
 before a new stop must read the current state again before publishing.
 Codex must supply its turn folder before the final reply. A goal that arrives
-before its folder waits at the previous checkpoint. Only goals from allowed
-turn folders enter the live search. When detailed stops expire, a small opaque
+before its folder waits at the previous checkpoint. Only goals from a known
+turn folder enter the live search. When detailed stops expire, a small opaque
 reply key remains in the bounded store to prevent another call on replay.
 
-The service finds Claude sessions started in subfolders of allowed repositories.
+The service finds Claude sessions started in any folder.
 It checks required record fields before advancing a transcript checkpoint. When a
 transcript changes, the service discards versions that relied on the replaced evidence.
 The final reply anchors the stop, so input that arrives before the stop is processed can
@@ -429,15 +427,15 @@ folder leaves the last confirmed checkpoint in place.
 
 ### Backtest
 
-- `recue backtest` rebuilds each AC version, `REPO/gavel/acN-*.md`, or `gavel/acN-*.md` for the root, that a
+- `recue backtest` rebuilds each AC version, `REPO/gavel/acN-*.md` in a Git work tree, that a
   Claude session left at the end of a turn, from its Write, Edit and MultiEdit calls with a successful
-  result. Only an AC in a listed source, written by a listed session the user types in, is replayed. A message the user typed ends a turn. A version's time
+  result. Only an AC written by a session the user types in is replayed. A message the user typed ends a turn. A version's time
   is that of the result of its last write. An edit to text that the transcript does not show, such as an AC
   begun in another session, leaves that version not rebuilt. A transcript found twice, by a link or in an
   archive, gives each version once, rebuilt when any copy rebuilds it. Under `--cases`, only the listed
   versions are scored.
 - Match: each chunk of the version against every entry dated before its time, leaving out the AC
-  session's own entries, its own repository's plan entries, any source no longer in `sources`, and each
+  session's own entries, its own repository's plan entries, and each
   plan wording that a later one or a withdrawal replaced by then. An entry's score is its best score over
   every pair of windows. Entries at or above `RECUE_MATCH_MIN`, default 0.80, are candidates. A goal's best chunk stands for it,
   and the top 5 goals are sent. A message is one goal by its session, time and text.
@@ -446,8 +444,8 @@ folder leaves the last confirmed checkpoint in place.
   finding, or one finding that names a goal it was sent, quotes the AC, quotes the goal's own words, states
   the gap, and asks whether the goal still holds. The cap check and the call start are one step under
   the judge lock; when another run holds the lock, that version is not judged, and the run goes on. Just
-  before each call, `watch-scope.json` is read again: an AC whose source, or whose writer's source, is no
-  longer listed, or a candidate whose source is no longer listed, is not sent. A finding whose goal was not sent, or whose quotes are not found word for
+  before each call, the saved choice is read again: once observation is off, no later version is sent, and
+  a choice that cannot be read ends the run. A finding whose goal was not sent, or whose quotes are not found word for
   word, or that states no gap or asks no question, is dropped and logged. An answer without its
   `finding` field is a failed call. An AC longer than
   48 KiB is not judged. `--max-calls N`, default 5, bounds a run's calls.
@@ -469,7 +467,7 @@ folder leaves the last confirmed checkpoint in place.
 - A cases run without `--judge` says that its pass or fail is on retrieval only.
 - The verdict is inconclusive when the inputs are incomplete, the run passed its chunk limit, a listed case with a candidate was not judged
   (the cap, `--max-calls`, a busy lock, a failed call, a dropped finding, an AC past the judge's
-  limit, or a source no longer listed), or
+  limit, or observation turned off), or
   no conflict or no agreement reached the judge.
 
 ### Agent probe findings

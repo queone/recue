@@ -32,8 +32,8 @@ const (
 	KindWithdrawal = "withdrawal" // a plan.md idea that was removed
 )
 
-// noteMark matches the marker in recue's own notes: the header line's time and name, or the bracket that notes
-// had up to v0.16.0.
+// noteMark matches the marker in recue's own notes: the header line's time and name, or the bracket that older
+// notes opened with, which transcripts still hold.
 var noteMark = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} recue private-origin(?:[^\p{L}\p{M}\p{N}_-]|$)|\[recue private-origin\]`)
 
 // NoteHeader is the first line of a note made at a time. It names the source and says that the note holds
@@ -79,9 +79,6 @@ func (e Entry) Goal() string {
 // Source names where an entry came from, for a person to read.
 func (e Entry) Source() string {
 	where := e.Repo
-	if where == "." {
-		where = "the root"
-	}
 	switch e.Kind {
 	case KindIdea, KindWithdrawal:
 		return fmt.Sprintf("%s plan.md %s, %s", where, e.Idea, e.Time.Local().Format("2006-01-02 15:04"))

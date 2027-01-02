@@ -21,7 +21,7 @@ const defaultMaxCalls = 5
 
 // setup is what recue backtest reads with.
 type setup struct {
-	root, state           string
+	state                 string
 	claudeHome, codexHome string
 	embedder              embed.Embedder
 	store                 notes.Store
@@ -32,16 +32,8 @@ func watchSetup() (setup, error) {
 	if err != nil {
 		return setup{}, err
 	}
-	root := "/"
-	grant, err := watch.LoadScope(s.Dir, "")
-	if err != nil || grant.AllRoot == "" {
-		root, err = rootDir()
-		if err != nil {
-			return setup{}, err
-		}
-	}
 	env := os.Environ()
-	return setup{root: root, state: s.Dir, claudeHome: agent.ClaudeHome(env), codexHome: agent.CodexHome(env),
+	return setup{state: s.Dir, claudeHome: agent.ClaudeHome(env), codexHome: agent.CodexHome(env),
 		store: s}, nil
 }
 
@@ -53,7 +45,7 @@ type tally struct {
 // How a listed case fared with the judge.
 const (
 	judgeNone    = ""        // no candidate, so no call
-	judgeSkipped = "skipped" // a candidate, but no call: the cap, --max-calls, a busy lock or a source no longer listed
+	judgeSkipped = "skipped" // a candidate, but no call: the cap, --max-calls, a busy lock or observation turned off
 	judgeFailed  = "failed"  // the call failed, or its finding was dropped
 	judgeSilent  = "silent"
 	judgeFound   = "finding"
@@ -77,13 +69,12 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 		return err
 	}
 	// The scope comes first: without it, the run reads nothing, not even the embedder's setting.
-	scope, err := watch.LoadScope(ws.state, ws.root)
+	scope, err := watch.LoadScope(ws.state)
 	if err != nil {
 		return err
 	}
-	if scope.AllRoot == "" && len(scope.Sources) == 0 {
-		fmt.Fprintln(stdout, "No repositories in scope.")
-		return nil
+	if !scope.On {
+		return errors.New("observation is off, so the backtest reads nothing; run recue install and answer on")
 	}
 	if ws.embedder, err = embed.FromEnv(); err != nil {
 		return err
@@ -105,11 +96,26 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 		cases = &c
 	}
 	// One read of the declared inputs gives both sides: the goals and the AC versions.
-	in := watch.ReadInputs(ws.root, scope, ws.claudeHome, ws.codexHome, absAll(vals["transcripts"]))
+	// The choice is read again before each transcript and plan source, so turning observation off meanwhile
+	// stops the reading.
+	stillOn := func() error {
+		now, err := watch.LoadScope(ws.state)
+		if err == nil && !now.On {
+			err = errors.New("observation was turned off during the backtest, so it stops; run recue install and answer on")
+		}
+		return err
+	}
+	in, err := watch.ReadInputs(scope, stillOn, ws.claudeHome, ws.codexHome, absAll(vals["transcripts"]))
+	if err != nil {
+		return err
+	}
 	problems := in.Problems
 	entries := in.Messages
 	for _, src := range scope.PlanSources(in.Observed) {
-		es, err := watch.PlanEntries(ws.root, src, start)
+		if err := stillOn(); err != nil {
+			return err
+		}
+		es, err := watch.PlanEntries(src, start)
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue
@@ -229,26 +235,16 @@ func runBacktest(set map[string]bool, vals map[string][]string, stdout io.Writer
 			skip(fmt.Sprintf("the AC is longer than the judge's limit of %d bytes", watch.MaxACBytes))
 			continue
 		}
-		// The scope is read again before each call, so a source removed meanwhile sends nothing.
-		now, err := watch.LoadScope(ws.state, ws.root)
+		// The choice is read again before each call, so turning observation off meanwhile sends nothing.
+		now, err := watch.LoadScope(ws.state)
 		if err != nil {
 			return err
 		}
-		if !now.Allows(v.Repo) || !now.Allows(v.Writer) {
-			skip("the AC's source, or its writer's, is no longer listed")
+		if !now.On {
+			skip("observation is now off")
 			continue
 		}
-		var still []watch.Scored
-		for _, sc := range sent {
-			if now.Allows(sc.Entry.Repo) {
-				still = append(still, sc)
-			}
-		}
-		if len(still) == 0 {
-			skip("no candidate's source is still listed")
-			continue
-		}
-		f, outcome, valid, err := judge(ws.store, ws.root, v, still)
+		f, outcome, valid, err := judge(ws.store, v, sent)
 		switch {
 		case errors.Is(err, errCap):
 			t.capSkips++
@@ -451,18 +447,19 @@ var errCap = errors.New("the daily cap is reached")
 // judge makes one judge call for v under the judge lock, with the cap check and the call-start line in one
 // step. It returns the finding, a word on the outcome, and whether the judge gave a valid
 // answer: false when the call failed or its finding was dropped.
-func judge(s notes.Store, root string, v watch.Version, sent []watch.Scored) (*watch.Finding, string, bool,
+func judge(s notes.Store, v watch.Version, sent []watch.Scored) (*watch.Finding, string, bool,
 	error) {
-	return judgeWith(s, root, v, sent, "backtest", nil)
+	return judgeWith(s, v, sent, "backtest", nil)
 }
 
-func judgeWith(s notes.Store, root string, v watch.Version, sent []watch.Scored, kind string, claim func() error) (*watch.Finding, string, bool, error) {
+func judgeWith(s notes.Store, v watch.Version, sent []watch.Scored, kind string, claim func() error) (*watch.Finding, string, bool, error) {
 	lock, err := s.LockEvent(time.Now())
 	if err != nil {
 		return nil, "", false, err
 	}
 	defer lock.Release()
-	key, name := notes.RootKey(root), kind+" "+v.AC+" "+v.Time.UTC().Format(time.RFC3339)
+	// Every call shares one ledger key, which older versions gave each root.
+	key, name := notes.RootKey("/"), kind+" "+v.AC+" "+v.Time.UTC().Format(time.RFC3339)
 	n, err := s.CallsOn(time.Now())
 	if err != nil {
 		return nil, "", false, fmt.Errorf("%v; recue cannot count today's calls, so it makes none", err)

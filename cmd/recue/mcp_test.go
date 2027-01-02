@@ -2,9 +2,10 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/push/pushtest"
-	"github.com/queone/recue/internal/watch"
 )
 
 // client is a running recue mcp process, as a client starts one.
@@ -64,7 +64,7 @@ func (l *liveWorld) serving() bool { _, err := os.Stat(l.socket); return err == 
 func TestMCPAnswers(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	for name, option := range map[string]string{"service": "", "no service": "RECUE_ROOT=" + filepath.Join(l.base, "missing")} {
+	for name, option := range map[string]string{"service": "", "no service": "RECUE_STATE=" + filepath.Join(l.base, "missing")} {
 		c := l.mcp(option)
 		ask := func(line, want string) {
 			t.Helper()
@@ -220,98 +220,90 @@ func TestServiceLifetime(t *testing.T) {
 	})
 }
 
-// AT5: with observation off, a program starts no service, and starts one once it is on.
-func TestMCPWaitsForScope(t *testing.T) {
+// stateFiles gives each file and folder in the state folder with its size and time, so a test can tell whether
+// it changed.
+func (l *liveWorld) stateFiles() map[string]string {
+	l.t.Helper()
+	files := map[string]string{}
+	must(l.t, filepath.WalkDir(l.state, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files[p] = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+		return nil
+	}))
+	return files
+}
+
+// AT4: with observation off, a program keeps trying, each service it starts exits at once, and the state folder
+// does not change. Once it is on, the program starts one.
+func TestMCPWaitsForObservation(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.scope()
+	l.choose(false)
+	before := l.stateFiles()
 	c := l.mcp()
 	time.Sleep(1500 * time.Millisecond)
 	if _, err := os.Stat(filepath.Dir(l.socket)); !os.IsNotExist(err) {
 		t.Fatal("a service ran with observation off", err)
 	}
-	l.scope(".", "alpha")
+	// A service started while off exits at once.
+	exe, err := os.Executable()
+	must(t, err)
+	service := exec.Command(exe, "watch-service")
+	service.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue")
+	must(t, service.Start())
+	ended := make(chan error, 1)
+	go func() { ended <- service.Wait() }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal("the service started while off failed:", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = service.Process.Kill()
+		t.Fatal("the service started while off still runs")
+	}
+	if after := l.stateFiles(); !maps.Equal(before, after) {
+		t.Fatalf("the state folder changed while off:\n%v\n%v", before, after)
+	}
+	l.choose(true)
 	until(t, func() bool { return l.logged("recue mcp connected: 1") == 1 })
 	// Turning it off ends the service, also with the program connected.
-	l.scope()
+	l.choose(false)
 	until(t, func() bool { return !l.serving() })
-	_, err := io.WriteString(c.in, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
+	_, err = io.WriteString(c.in, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
 	must(t, err)
 	if got, err := c.out.ReadString('\n'); err != nil || !strings.Contains(got, `"id":1`) {
 		t.Fatalf("the program gave %q %v", got, err)
 	}
 }
 
-// A service for individual folders ends when an install moves their root, which also moves the next one's lock.
-func TestServiceEndsWithItsRoot(t *testing.T) {
+// AT4: a turn that ends while observation is off is evidence once it is on, with no judge call for it. The next
+// turn's catch-up reads it as history.
+func TestTurnWhileOffIsHistory(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]any{"root": l.root, "sources": []string{"alpha"}}))
-	l.mcp()
-	until(t, func() bool { return l.logged("recue mcp connected: 1") == 1 })
-	must(t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]any{"root": l.base, "sources": []string{"alpha"}}))
-	until(t, func() bool { return !l.serving() })
-	time.Sleep(2 * time.Second)
-	if l.serving() {
-		t.Fatal("a session's program brought the old root's service back")
-	}
-}
-
-// AT9 and AT7: the retired hook exits 0 and prints nothing, whatever it gets. It gives no note, and it starts a
-// stopped service when observation is on.
-func TestRetiredHook(t *testing.T) {
-	t.Parallel()
-	l := newLive(t)
-	// No inbox: a service cannot push the note.
-	sig := l.ready("claude", "r1")
-	hook := func(client, in string, extra ...string) {
-		t.Helper()
-		exe, err := os.Executable()
-		must(t, err)
-		cmd := exec.Command(exe, "hook", client)
-		cmd.Dir = l.root
-		cmd.Env = append(append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue", "RECUE_GRACE=5s"), extra...)
-		cmd.Stdin = strings.NewReader(in)
-		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
-			t.Fatalf("hook %s with %q %v: %v %s", client, in, extra, err, out)
-		}
-	}
-	prompt, err := json.Marshal(watch.Hook{Event: "UserPromptSubmit", ID: "r1", Cwd: filepath.Join(l.root, "alpha"), Path: sig.Hook.Path})
+	l.choose(false)
+	l.plan("one")
+	l.choose(true)
+	l.start(conflict)
+	l.plan("two")
+	until(t, func() bool { return strings.Contains(l.turns(), "turn two") && len(l.calls()) == 1 })
+	time.Sleep(time.Second)
+	d, err := l.disk.Read()
 	must(t, err)
-	l.scope()
-	hook("claude", string(prompt))
-	time.Sleep(500 * time.Millisecond)
-	if l.serving() {
-		t.Fatal("a hook started a service with observation off")
+	var history bool
+	for _, v := range d.Trail {
+		history = history || v.Text == "@ac omit manifest one\n"
 	}
-	l.scope(".", "alpha")
-	locked := filepath.Join(l.base, "locked")
-	must(t, os.MkdirAll(locked, 0o700))
-	must(t, os.Chmod(locked, 0))
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	for _, client := range []string{"claude", "codex"} {
-		hook(client, "not JSON", "RECUE_STATE="+locked)
-		hook(client, "", "RECUE_ROOT="+filepath.Join(l.base, "missing"))
-	}
-	hook("other", "")
-	hook("claude", string(prompt))
-	until(t, l.serving)
-	hook("codex", "not JSON")
-	l.expect(sig, "ready", "ready")
-	// A caller that leaves the hook's input open does not hold it up.
-	exe, err := os.Executable()
-	must(t, err)
-	cmd := exec.Command(exe, "hook", "claude")
-	cmd.Dir = l.root
-	cmd.Env = append(append(append([]string{}, l.env...), l.extra...), "RECUE_TEST_ROLE=recue")
-	in, err := cmd.StdinPipe()
-	must(t, err)
-	must(t, cmd.Start())
-	stuck := time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
-	_, err = io.WriteString(in, "{")
-	must(t, err)
-	if err = cmd.Wait(); err != nil || !stuck.Stop() {
-		t.Fatal("the hook waited for its input to close:", err)
+	calls := l.calls()
+	if !history || len(calls) != 1 || !strings.Contains(calls[0].Input, "omit manifest two") || strings.Contains(l.turns(), "turn one") {
+		t.Fatalf("history %v, %d calls; turns: %s", history, len(calls), l.turns())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -53,7 +54,7 @@ func TestSessionSourceSurvivesTranscriptReplacement(t *testing.T) {
 	}
 	refresh := func(d LiveData) LiveData {
 		t.Helper()
-		d, err = Refresh(d, "/", home, home, Scope{AllRoot: base}, new(countingEmbed), now)
+		d, err = Refresh(d, home, home, NewScope(true), new(countingEmbed), now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +82,7 @@ func TestSessionSourceSurvivesTranscriptReplacement(t *testing.T) {
 	if found["remember the original"] != tree || found["new evidence"] != cwd || found["remember plain work"] != plain {
 		t.Fatal(found)
 	}
-	in := ReadInputs("/", Scope{AllRoot: base}, home, home, nil)
+	in := readAll(t, NewScope(true), home, home, nil)
 	if len(in.Problems) > 0 || len(in.Messages) != 3 || in.Messages[0].Repo != cwd || in.Messages[1].Repo != cwd || in.Messages[2].Repo != plain {
 		t.Fatal(in)
 	}
@@ -107,7 +108,7 @@ func TestAllSessionCasesAndCitations(t *testing.T) {
 	if out, e := Git("-C", one, "worktree", "add", "--detach", linked, "HEAD").CombinedOutput(); e != nil {
 		t.Fatal(e, string(out))
 	}
-	scope := Scope{AllRoot: base}
+	scope := NewScope(true)
 	if !scope.sameRepository(one, linked) || scope.sameRepository(one, two) {
 		t.Fatal("incorrect Git identity")
 	}
@@ -153,8 +154,7 @@ func TestReplayCrossTreeWriteFromPlainFolder(t *testing.T) {
 	if err = os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(s Scope) Inputs { return ReadInputs(root, s, root, root, []string{archive}) }
-	in := run(Scope{AllRoot: root})
+	in := readAll(t, NewScope(true), root, root, []string{archive})
 	if len(in.Problems) > 0 || len(in.Versions) != 1 {
 		t.Fatal(in)
 	}
@@ -162,11 +162,9 @@ func TestReplayCrossTreeWriteFromPlainFolder(t *testing.T) {
 	if v.Repo != tree || v.Writer != plain || v.AC != ac || v.Text != "confirmed text" {
 		t.Fatal(v)
 	}
-	if scoped := run(Scope{Sources: []string{"team"}}); len(scoped.Versions) != 0 {
-		t.Fatal(scoped)
-	}
 }
 
+// AT1: a session of each client that moves between unrelated folders gives evidence under its own session ID.
 func TestBothClientsMoveBetweenUnrelatedFolders(t *testing.T) {
 	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -214,12 +212,7 @@ func TestBothClientsMoveBetweenUnrelatedFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	old, err := Refresh(freshLive(), base, base, base, Scope{Sources: []string{"a", "b", "plain"}}, new(countingEmbed), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old.UpgradeSessions(base)
-	d, err := Refresh(old, "/", base, base, Scope{AllRoot: base}, new(countingEmbed), now)
+	d, err := Refresh(freshLive(), base, base, NewScope(true), new(countingEmbed), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,31 +229,69 @@ func TestBothClientsMoveBetweenUnrelatedFolders(t *testing.T) {
 	}
 }
 
-func TestUpgradeRetainsOnlyAuthorizedFeedback(t *testing.T) {
+// readAll reads every input with observation staying on.
+func readAll(t *testing.T, scope Scope, claudeHome, codexHome string, archives []string) Inputs {
+	t.Helper()
+	in, err := ReadInputs(scope, func() error { return nil }, claudeHome, codexHome, archives)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// AT6: turning observation off after the first transcript stops the reading before the next one.
+func TestReadingStopsWhenObservationEnds(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	now := time.Now()
-	d := freshLive()
-	d.Paired = true
-	d.Compass = []Entry{{Repo: "team/nested", Text: "retained evidence", Kind: KindMessage, Time: now}}
-	d.Notices["inside"] = Notice{Repo: "team/nested", GoalRepo: "team", Opened: now, Reason: "saved feedback"}
-	d.Notices["outside"] = Notice{Repo: "team", GoalRepo: "team", Opened: now, Dependencies: []GoalRef{{Repo: "other"}}}
-	d.Claims["paid"] = now
-	n := Notice{AC: "team/nested/gavel/ac1-x.md", Repo: "team/nested", GoalRepo: "team/nested", Origin: "idea team/nested IE2", Wording: "same"}
-	d.Suppressed[n.repeatKey()] = Suppression{Repo: n.Repo, GoalRepo: n.GoalRepo, Offered: now}
-	d.UpgradeSessions(root)
-	d.UpgradeSessions(root)
-	if d.Schema != 2 || d.Compass[0].Repo != filepath.Join(root, "team/nested") || !d.Claims["paid"].Equal(now) {
-		t.Fatal("migration failed")
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "p")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	d.Expire(Scope{base: root, Sources: []string{"team"}}, now)
-	if !d.AlreadyOffered(n.AC, Entry{Repo: "team", Kind: KindIdea, Idea: "IE2", Hash: "same"}) {
-		t.Fatal("a previously offered idea could be offered again")
+	for _, name := range []string{"one", "two"} {
+		line := fmt.Sprintf(`{"type":"user","entrypoint":"cli","sessionId":%q,"cwd":%q,"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"goal %s"}}`+"\n", name, home, name)
+		if err := os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if n := d.Notices["inside"]; n.Repo != "team" || n.Reason != "saved feedback" {
-		t.Fatal(n)
+	if in := readAll(t, NewScope(true), home, home, nil); len(in.Messages) != 2 {
+		t.Fatalf("both transcripts: %+v", in)
 	}
-	if _, ok := d.Notices["outside"]; ok || slices.ContainsFunc(d.Compass, func(e Entry) bool { return filepath.IsAbs(e.Repo) }) {
-		t.Fatal("scope did not narrow")
+	// At the first check, the second transcript becomes a pipe with no writer, so opening it blocks. A reader
+	// that opened it after observation ended would not return.
+	two := filepath.Join(dir, "two.jsonl")
+	off := fmt.Errorf("observation is off")
+	checks := 0
+	type result struct {
+		in  Inputs
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		in, err := ReadInputs(NewScope(true), func() error {
+			checks++
+			if checks == 1 {
+				if err := os.Remove(two); err != nil {
+					return err
+				}
+				if err := syscall.Mkfifo(two, 0o600); err != nil {
+					return err
+				}
+				return nil
+			}
+			return off
+		}, home, home, nil)
+		done <- result{in, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != off || checks != 2 || len(r.in.Messages) != 0 {
+			t.Fatalf("err %v after %d checks: %+v", r.err, checks, r.in)
+		}
+	case <-time.After(5 * time.Second):
+		if f, err := os.OpenFile(two, os.O_WRONLY, 0); err == nil {
+			f.Close()
+		}
+		<-done
+		t.Fatal("the second transcript was opened after observation ended")
 	}
 }

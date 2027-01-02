@@ -85,16 +85,11 @@ func (f *following) runningFile(path string) bool {
 	return false
 }
 
-// relevant reports whether a running session's start folder or latest folder is an allowed repository.
-func (f *following) relevant(r *runner, scope watch.Scope) bool {
+// live reports whether a followed session is running.
+func (f *following) live() bool {
 	for _, p := range f.points {
-		if _, ok := f.running[p.Session]; !ok || p.Session == "" {
-			continue
-		}
-		for _, folder := range []string{p.Launch, p.Folder} {
-			if folder != "" && scope.Allows(scope.RepoOf(r.root, folder)) {
-				return true
-			}
+		if _, ok := f.running[p.Session]; ok && p.Session != "" {
+			return true
 		}
 	}
 	return false
@@ -116,7 +111,7 @@ func (r *runner) scan(f *following, log timingLog) error {
 	inScope := func(folder string) bool {
 		ok, seen := allowed[folder]
 		if !seen {
-			ok = scope.Allows(scope.RepoOf(r.root, folder))
+			ok = scope.Allows(scope.RepoOf(folder))
 			allowed[folder] = ok
 		}
 		return ok
@@ -128,13 +123,6 @@ func (r *runner) scan(f *following, log timingLog) error {
 	since := time.Now().Add(-watch.Retention)
 	listed := map[string]bool{}
 	changed := map[string]watch.FollowPoint{}
-	for path, p := range f.points {
-		// A narrower grant removes saved text that is now outside it, before any new line can use it.
-		if p.Prune(inScope) {
-			changed[path] = p
-			f.points[path] = p
-		}
-	}
 	watched := []string{}
 	mods := map[string]time.Time{}
 	for _, path := range files {
@@ -244,7 +232,7 @@ func watchFolders(claude, codex string, projects []string) []string {
 // session's receipt, with the event, before it is judged, so a restart judges it once. An event the store
 // fails to record pauses it; the next prompt recovers from the transcripts.
 func (r *runner) handle(f *following, ev watch.Signal, scope watch.Scope, log timingLog) error {
-	repo := scope.RepoOf(r.root, ev.Hook.Cwd)
+	repo := scope.RepoOf(ev.Hook.Cwd)
 	if !scope.Allows(repo) {
 		return nil
 	}

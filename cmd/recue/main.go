@@ -12,7 +12,7 @@ import (
 	"github.com/queone/recue/internal/embed"
 )
 
-const programVersion = "0.18.0"
+const programVersion = "0.19.0"
 
 const (
 	programName = "recue"
@@ -95,10 +95,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "-v", "--version", "version":
 		fmt.Fprintf(stdout, "%s v%s\n", programName, programVersion)
-		return 0
-	}
-	if cmd == "hook" {
-		retiredHook(os.Stdin)
 		return 0
 	}
 	if _, ok := commandFlags[cmd]; !ok {

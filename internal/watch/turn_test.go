@@ -33,7 +33,7 @@ func TestTurnBranchPairing(t *testing.T) {
 		}
 		rows = append(rows, string(b))
 		if kind == "user" {
-			users = append(users, messageEntries(".", "s", text, "", stamp)...)
+			users = append(users, messageEntries(root, "s", text, "", stamp)...)
 		}
 	}
 	add("user", "u", "", "choose")
@@ -48,7 +48,7 @@ func TestTurnBranchPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256(data)
-	agents, err := conversation(file, "claude", ".", "s", root, Scope{Sources: []string{"."}}, int64(len(data)), hex.EncodeToString(hash[:]), time.Time{}, users)
+	agents, err := conversation(file, "claude", root, "s", NewScope(true), int64(len(data)), hex.EncodeToString(hash[:]), time.Time{}, users)
 	if err != nil || len(agents) != 3 || users[1].Context != "keep the preview?" || agents[2].Context != "yes" {
 		t.Fatalf("pairing: %v %#v %#v", err, users, agents)
 	}
@@ -73,17 +73,23 @@ func TestCompletedTurnIsItsOwn(t *testing.T) {
 	}
 }
 
-func TestRootPlanOwner(t *testing.T) {
+// A session outside a work tree can write another work tree's AC. The AC belongs to that tree, and its writer
+// keeps its own source.
+func TestWriteIntoAnotherWorkTree(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(root, "child", probeAC)
+	child := filepath.Join(root, "child")
+	if out, e := Git("init", "-q", child).CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	target := filepath.Join(child, probeAC)
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		t.Fatal(err)
 	}
-	scope := Scope{Sources: []string{".", "child"}}
+	scope := NewScope(true)
 	data := func(path string, failed bool) string {
 		return claudeRecord(root, "user", `"write the plan"`, "") + claudeRecord(root, "assistant", fmt.Sprintf(`[{"type":"tool_use","id":"w","name":"Write","input":{"file_path":%q,"content":"draft"}}]`, path), "") + claudeRecord(root, "user", fmt.Sprintf(`[{"type":"tool_result","tool_use_id":"w","is_error":%t}]`, failed), "")
 	}
@@ -96,11 +102,11 @@ func TestRootPlanOwner(t *testing.T) {
 		fail bool
 		want int
 	}{{target, false, 1}, {target, true, 0}, {link, false, 0}, {filepath.Join(root, "other", probeAC), false, 0}} {
-		got, err := replayTrail(strings.NewReader(data(tc.path, tc.fail)), root, ".", "s", time.Time{}, scope)
+		got, err := replayTrail(strings.NewReader(data(tc.path, tc.fail)), root, "s", time.Time{}, scope)
 		if err != nil || len(got) != tc.want {
 			t.Fatalf("replay: %+v %v", got, err)
 		}
-		if len(got) > 0 && (got[0].Writer != "." || got[0].Repo != "child") {
+		if len(got) > 0 && (got[0].Writer != root || got[0].Repo != child) {
 			t.Fatal(got)
 		}
 	}
@@ -109,8 +115,8 @@ func TestRootPlanOwner(t *testing.T) {
 	command, _ := json.Marshal(map[string]string{"command": "*** Begin Patch\n*** Add File: " + path + "\n+draft\n*** End Patch"})
 	output, _ := json.Marshal("Exit code: 0\nSuccess. Updated the following files:\nA " + path)
 	d := freshLive()
-	sig := Signal{Client: "codex", Writer: ".", At: time.Now(), Hook: Hook{ID: "s", Turn: "1", Event: "PostToolUse", Cwd: root, Tool: "apply_patch", ToolID: "w", Input: command, Output: output}}
-	if _, err := d.Observe(root, scope, sig); err != nil || len(d.Trail) != 1 || d.Trail[0].Repo != "child" || d.Trail[0].Writer != "." {
+	sig := Signal{Client: "codex", Writer: root, At: time.Now(), Hook: Hook{ID: "s", Turn: "1", Event: "PostToolUse", Cwd: root, Tool: "apply_patch", ToolID: "w", Input: command, Output: output}}
+	if _, err := d.Observe(scope, sig); err != nil || len(d.Trail) != 1 || d.Trail[0].Repo != child || d.Trail[0].Writer != root {
 		t.Fatal(d.Trail, err)
 	}
 }
@@ -120,24 +126,25 @@ func TestTurnSearch(t *testing.T) {
 	entry := func(kind, repo, session, text string, vec []float32) Entry {
 		return Entry{Kind: kind, ID: session + text, Hash: text, Repo: repo, Session: session, Idea: "IE1", Text: text, Time: now.Add(-time.Minute), Vecs: [][]float32{vec}}
 	}
-	exact := entry(KindAgent, "a", "one", "AC7 keep preview", []float32{0, 1})
-	wrong := entry(KindAgent, "b", "two", "AC7 unrelated", []float32{1, 0})
-	shared := entry(KindAgent, "a", "three", "see docs/guide.md", []float32{0, 1})
-	semantic := entry(KindAgent, "a", "four", "retain the records", []float32{1, 0})
+	a, b := "/work/a", "/work/b"
+	exact := entry(KindAgent, a, "one", "AC7 keep preview", []float32{0, 1})
+	wrong := entry(KindAgent, b, "two", "AC7 unrelated", []float32{1, 0})
+	shared := entry(KindAgent, a, "three", "see docs/guide.md", []float32{0, 1})
+	semantic := entry(KindAgent, a, "four", "retain the records", []float32{1, 0})
 	future := exact
 	future.Time = now
 	future.Session = "later"
 	own := exact
 	own.Session = "current"
-	idea := entry(KindIdea, "a", "", "- IE1: keep the preview", []float32{1, 0})
+	idea := entry(KindIdea, a, "", "- IE1: keep the preview", []float32{1, 0})
 	old := idea
 	old.Hash = "old"
 	old.Time = old.Time.Add(-time.Hour)
-	direction := entry(KindMessage, "a", "choice", "keep previews", []float32{1, 0})
-	scope := Scope{Sources: []string{"a", "b"}}
-	d := LiveData{Info: embed.Info{Model: "test"}, Sources: scope.Sources, TrailEntries: []Entry{wrong, semantic, future, own, shared, exact, old, idea}, Compass: []Entry{direction}}
-	turn := Version{Repo: "b", Session: "current", Time: now, Text: "a AC7 and a/docs/guide.md. " + strings.Repeat("Separate work. ", 200)}
-	got, err := d.TurnMatches(t.TempDir(), turn, nil, scope, new(countingEmbed))
+	direction := entry(KindMessage, a, "choice", "keep previews", []float32{1, 0})
+	scope := NewScope(true)
+	d := LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, TrailEntries: []Entry{wrong, semantic, future, own, shared, exact, old, idea}, Compass: []Entry{direction}}
+	turn := Version{Repo: b, Session: "current", Time: now, Text: "a AC7 and a/docs/guide.md. " + strings.Repeat("Separate work. ", 200)}
+	got, err := d.TurnMatches(turn, nil, scope, new(countingEmbed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +157,7 @@ func TestTurnSearch(t *testing.T) {
 		}
 	}
 	d.TrailEntries = []Entry{old, idea, semantic}
-	got, err = d.TurnMatches(t.TempDir(), turn, &turn, scope, new(countingEmbed))
+	got, err = d.TurnMatches(turn, &turn, scope, new(countingEmbed))
 	for _, want := range []string{direction.ID, idea.ID, semantic.ID} {
 		if err != nil || !slices.ContainsFunc(got, func(s Scored) bool { return s.Entry.ID == want }) {
 			t.Fatalf("missing %s: %v", want, err)
@@ -158,31 +165,17 @@ func TestTurnSearch(t *testing.T) {
 	}
 }
 
-func TestPilotResetGuard(t *testing.T) {
-	t.Parallel()
-	d := freshLive()
-	d.Stops["kept"] = LiveStop{}
-	if d.StartPilot() == nil || len(d.Stops) != 1 {
-		t.Fatal("reset discarded a decision")
-	}
-	delete(d.Stops, "kept")
-	d.Trail = []Version{{AC: "old"}}
-	if err := d.StartPilot(); err != nil || !d.Paired || len(d.Trail) != 0 {
-		t.Fatal("empty pilot reset", err)
-	}
-	d.Stops["new"] = LiveStop{}
-	if err := d.StartPilot(); err != nil || len(d.Stops) != 1 {
-		t.Fatal("second reset", err)
-	}
-}
-
-func TestReplayCodexPatchFromRoot(t *testing.T) {
+func TestReplayCodexPatchIntoAnotherWorkTree(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(filepath.Join(root, "child", "gavel"), 0700); err != nil {
+	child := filepath.Join(root, "child")
+	if out, e := Git("init", "-q", child).CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	if err = os.MkdirAll(filepath.Join(child, "gavel"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	input := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q,"id":"writer","source":"cli","originator":"codex-tui"}}
@@ -190,8 +183,8 @@ func TestReplayCodexPatchFromRoot(t *testing.T) {
 {"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"patch_apply_end","call_id":"w","turn_id":"one","success":true,"changes":{"child/gavel/ac1-example.md":{"type":"add","content":"first\n"}}}}
 {"type":"event_msg","timestamp":"2026-01-01T00:01:00Z","payload":{"type":"patch_apply_end","call_id":"fail","turn_id":"one","success":false,"changes":{"child/gavel/ac1-example.md":{"type":"add","content":"never"}}}}
 `, root, root)
-	versions, err := replayTrail(strings.NewReader(input), root, ".", "writer", time.Time{}, Scope{Sources: []string{".", "child"}})
-	if err != nil || len(versions) != 1 || versions[0].Writer != "." || versions[0].Repo != "child" || versions[0].Text != "first\n" {
+	versions, err := replayTrail(strings.NewReader(input), root, "writer", time.Time{}, NewScope(true))
+	if err != nil || len(versions) != 1 || versions[0].Writer != root || versions[0].Repo != child || versions[0].Text != "first\n" {
 		t.Fatal(versions, err)
 	}
 }
@@ -211,24 +204,28 @@ func TestChoiceOnlyInVisibleReply(t *testing.T) {
 }
 func TestExactMatchSlotsAndPaths(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(root, "a", "docs", "setup"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
 	before := time.Now()
-	scope := Scope{Sources: []string{"a", "b"}}
-	d := LiveData{Info: embed.Info{Model: "test"}, Sources: scope.Sources}
+	scope := NewScope(true)
+	d := LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}}
 	add := func(repo, sid, text string, vec []float32, seconds int) {
 		d.TrailEntries = append(d.TrailEntries, Entry{Kind: KindAgent, ID: sid, Session: sid, Repo: repo, Text: text, Hash: text, Time: before.Add(time.Duration(seconds) * time.Second), Vecs: [][]float32{vec}})
 	}
-	add("a", "latest", "docs/setup", []float32{0, 1}, -1)
-	add("a", "strongest", "AC7", []float32{1, 0}, -2)
-	add("a", "third", "docs/spec.md", []float32{1, 0}, -3)
-	add("a", "noise", "yes/no", []float32{-1, 0}, -1)
+	add(a, "latest", "docs/setup", []float32{0, 1}, -1)
+	add(a, "strongest", "AC7", []float32{1, 0}, -2)
+	add(a, "third", "docs/spec.md", []float32{1, 0}, -3)
+	add(a, "noise", "yes/no", []float32{-1, 0}, -1)
 	for _, sid := range []string{"semantic1", "semantic2", "semantic3"} {
-		add("b", sid, "keep preview", []float32{1, 0}, -1)
+		add(b, sid, "keep preview", []float32{1, 0}, -1)
 	}
-	got, err := d.TurnMatches(root, Version{Session: "current", Repo: "a", Time: before, Text: "AC7 docs/setup docs/spec.md yes/no"}, nil, scope, new(countingEmbed))
+	got, err := d.TurnMatches(Version{Session: "current", Repo: a, Time: before, Text: "AC7 docs/setup docs/spec.md yes/no"}, nil, scope, new(countingEmbed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,15 +273,15 @@ func TestNoteIsNoEvidence(t *testing.T) {
 			}
 			return file, b
 		}
-		scope := Scope{Sources: []string{"."}}
+		scope := NewScope(true)
 		file, _ := read(text)
 		var cursor goalCursor
-		if _, _, goals, err := readGoals(file, "claude", ".", "s", 0, "", time.Time{}, 99, root, &cursor, scope); err != nil || len(goals) != kept {
+		if _, _, goals, err := readGoals(file, "claude", root, "s", 0, "", time.Time{}, 99, &cursor, scope); err != nil || len(goals) != kept {
 			t.Errorf("user message %q: %d entries, want %d, %v", text, len(goals), kept, err)
 		}
 		file, b := read("look at it", text)
 		hash := sha256.Sum256(b)
-		if agents, err := conversation(file, "claude", ".", "s", root, scope, int64(len(b)), hex.EncodeToString(hash[:]), time.Time{}, nil); err != nil || len(agents) != kept {
+		if agents, err := conversation(file, "claude", root, "s", scope, int64(len(b)), hex.EncodeToString(hash[:]), time.Time{}, nil); err != nil || len(agents) != kept {
 			t.Errorf("reply %q: %d entries, want %d, %v", text, len(agents), kept, err)
 		}
 	}

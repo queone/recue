@@ -3,9 +3,11 @@
 package watch
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,78 +15,66 @@ import (
 	"strings"
 )
 
-// ScopeFile is the file in the state folder that lists the sources recue may read.
-const ScopeFile = "watch-scope.json"
+// ChoiceFile is the file in the state folder that says whether observation is on.
+const ChoiceFile = "observation.json"
 
-// Scope lists, by folder name under the root, the sources whose sessions and plan ideas may enter compass and
-// reach the judge. "." is the root itself.
+// Scope is the saved choice: whether recue observes every interactive session on the Mac. Each session source
+// is a Git work tree, or the folder itself outside Git, named by its absolute path.
 type Scope struct {
+	On                            bool `json:"on"`
 	stamps                        map[string]string
 	lineFolder, lineRepo, lineKey string
-	Sources                       []string `json:"sources"`
-	AllRoot                       string   `json:"allRoot,omitempty"`
-	Root                          string   `json:"root,omitempty"`
-	base                          string
 	resolved                      map[string]string
 	common                        map[string]string
 }
 
-// ErrNoScope means the state folder has no scope file.
-var ErrScopeRoot = errors.New("scope bound to a different root")
-
-var ErrNoScope = errors.New("no " + ScopeFile)
-
-// LoadScope reads the scope file in the state folder dir.
-func LoadScope(dir, root string) (Scope, error) {
-	p := filepath.Join(dir, ScopeFile)
+// LoadScope reads the saved choice in the state folder dir. A missing file means off. A file that cannot be read
+// or parsed gives an error, and observation stays off.
+func LoadScope(dir string) (Scope, error) {
+	p := filepath.Join(dir, ChoiceFile)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Scope{}, fmt.Errorf("%w: write %s with the folders under the root whose sessions recue may read, "+
-			`such as {"sources": [".", "myrepo"]}`, ErrNoScope, p)
+		return Scope{}, nil
 	}
 	if err != nil {
-		return Scope{}, fmt.Errorf("cannot read %s: %w", p, err)
+		return Scope{}, fmt.Errorf("cannot read %s (%v); run recue install to choose on or off", p, err)
 	}
-	var s Scope
-	if err := json.Unmarshal(b, &s); err != nil {
-		return Scope{}, fmt.Errorf("%s is not valid: %w", p, err)
+	on, ok := parseChoice(b)
+	if !ok {
+		return Scope{}, fmt.Errorf("%s is not valid; run recue install to choose on or off", p)
 	}
-	s.base = root
-	if s.Root != "" && (s.Root != root || s.AllRoot != "") {
-		return Scope{}, fmt.Errorf("%s: folder grant does not match this root: %w", p, ErrScopeRoot)
-	}
-	if s.AllRoot != "" {
-		if s.Sources != nil || !filepath.IsAbs(s.AllRoot) || filepath.Clean(s.AllRoot) != s.AllRoot {
-			return Scope{}, fmt.Errorf("%s: directory grant does not match this root or also lists sources: %w", p, ErrScopeRoot)
-		}
-		s.resolved = make(map[string]string)
-		s.common = make(map[string]string)
-		return s, nil
-	}
-	if s.Sources == nil {
-		return Scope{}, fmt.Errorf("%s requires a sources array", p)
-	}
-	for _, src := range s.Sources {
-		if src != "." && (src == "" || strings.ContainsRune(src, '/') || src == "..") {
-			return Scope{}, fmt.Errorf("%s: %q is not a folder name directly under the root", p, src)
-		}
-	}
-	return s, nil
+	return NewScope(on), nil
 }
 
-// Allows reports whether repo, a folder name under the root or ".", is a source.
-func (s Scope) Allows(repo string) bool {
-	if s.AllRoot == "" {
-		return repo != "" && slices.Contains(s.Sources, repo)
+// parseChoice reads exactly one JSON object that holds one key, "on", with a boolean value, and nothing after it.
+func parseChoice(b []byte) (on, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	want := func(check func(json.Token) bool) bool {
+		t, err := dec.Token()
+		return err == nil && check(t)
 	}
+	ok = want(func(t json.Token) bool { return t == json.Delim('{') }) &&
+		want(func(t json.Token) bool { return t == "on" }) &&
+		want(func(t json.Token) bool { v, isBool := t.(bool); on = v; return isBool }) &&
+		want(func(t json.Token) bool { return t == json.Delim('}') })
+	if _, err := dec.Token(); !ok || err != io.EOF {
+		return false, false
+	}
+	return on, true
+}
+
+// NewScope returns the choice on or off, ready to name sources.
+func NewScope(on bool) Scope {
+	return Scope{On: on, resolved: map[string]string{}, common: map[string]string{}}
+}
+
+// Allows reports whether repo names a session source: an absolute, clean path.
+func (s Scope) Allows(repo string) bool {
 	return filepath.IsAbs(repo) && filepath.Clean(repo) == repo
 }
 
-// RepoOf identifies the session source using this grant's folder or work-tree rule.
-func (s Scope) RepoOf(root, path string) string {
-	if s.AllRoot == "" {
-		return RepoOf(root, path)
-	}
+// RepoOf names the source of a session folder: its Git work tree, or the folder itself outside Git.
+func (s Scope) RepoOf(path string) string {
 	if !filepath.IsAbs(path) {
 		return ""
 	}
@@ -102,7 +92,7 @@ func (s Scope) RepoOf(root, path string) string {
 }
 
 // withLine pins attribution to this transcript record. A changed record gets a new identity.
-func (s Scope) withLine(root, id, cwd string, line []byte) Scope {
+func (s Scope) withLine(id, cwd string, line []byte) Scope {
 	s.lineFolder, s.lineRepo, s.lineKey = "", "", ""
 	if s.stamps == nil || !filepath.IsAbs(cwd) {
 		return s
@@ -135,9 +125,6 @@ func isWorkTree(path string) bool {
 
 // PlanSources returns the work trees identified by eligible records during this index pass.
 func (s Scope) PlanSources(observed []string) []string {
-	if s.AllRoot == "" {
-		return s.Sources
-	}
 	seen := map[string]bool{}
 	var trees []string
 	for _, repo := range observed {
@@ -158,9 +145,6 @@ func (s Scope) sameRepository(left, right string) bool {
 	if left == right {
 		return true
 	}
-	if s.AllRoot == "" {
-		return false
-	}
 	common := func(repo string) string {
 		if p, ok := s.common[repo]; ok {
 			return p
@@ -179,18 +163,4 @@ func (s Scope) sameRepository(left, right string) bool {
 	}
 	a := common(left)
 	return a != "" && a == common(right)
-}
-
-// RepoOf returns the folder directly under root that holds path, "." for root itself, or "" when path is
-// outside root.
-func RepoOf(root, path string) string {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return ""
-	}
-	if rel == "." {
-		return "."
-	}
-	first, _, _ := strings.Cut(rel, string(filepath.Separator))
-	return first
 }

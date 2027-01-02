@@ -4,6 +4,22 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.19.0
+
+Decisions:
+
+- Make observation on or off, with no choice of folders. Each interactive session is the unit, wherever it
+  works.
+- Keep no code for older versions: the user has the only install, and its store moved by hand.
+- Keep saved data while off, within the 30-day limit, so `recue log` still shows past records.
+- Let an answer of `on` or `off` replace an unreadable choice. The error names install as the repair.
+- Stop a backtest once observation turns off during its reads.
+
+Risks:
+
+- A write to the choice during a judge call withholds the note, but the call already counts.
+- No command-level test turns observation off during a backtest's reads. A package test covers it.
+
 ## v0.18.0
 
 Decisions:

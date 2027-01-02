@@ -14,12 +14,10 @@ import (
 	"github.com/queone/recue/internal/watch"
 )
 
-// grantAll grants every session and writes an earlier root session that wants a manifest.
-func (l *liveWorld) grantAll() {
+// rootSession removes beta's linked plan and writes an earlier root session that wants a manifest.
+func (l *liveWorld) rootSession() {
 	l.t.Helper()
 	must(l.t, os.Remove(filepath.Join(l.root, "beta", "plan.md")))
-	l.git(l.root, "init", "-q")
-	must(l.t, privateJSON(filepath.Join(l.state, watch.ScopeFile), map[string]string{"allRoot": l.root}))
 	at := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
 	l.claudeSession("source", ".", "cli", user(at, "remember this"), reply(at, "For alpha AC7 keep manifest"))
 }
@@ -97,59 +95,12 @@ func TestFollowFailedEventPauses(t *testing.T) {
 	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Turn == "2" && l.disk.Paused() == "" })
 }
 
-// A narrower grant removes from saved points the write calls and reply text it no longer admits, before a
-// new turn end can copy them.
-func TestFollowNarrowedGrantPrunesPoints(t *testing.T) {
-	t.Parallel()
-	l := newLive(t)
-	l.start()
-	ac := filepath.Join(l.root, "alpha", "gavel", "ac1-x.md")
-	now := time.Now().Format(time.RFC3339Nano)
-	line := func(r rec, cwd string) string {
-		r["sessionId"], r["cwd"], r["entrypoint"], r["isSidechain"] = "p1", cwd, "cli", false
-		b, _ := json.Marshal(r)
-		return string(b) + "\n"
-	}
-	alpha := filepath.Join(l.root, "alpha")
-	// A session started in the root works in alpha: reply text and a write call with no result yet; then a
-	// tool-only line in the root.
-	path := l.claudePath("p1", ".")
-	write(t, path, line(user(now, "@s84 start"), alpha)+line(reply(now, "alpha reply body"), alpha)+line(toolUse(now, "w1", "Write", rec{"file_path": ac, "content": "@ac pending body\n"}), alpha)+
-		line(toolUse(now, "r1", "Read", rec{"file_path": filepath.Join(l.root, "plan.md")}), l.root))
-	saved := func() string {
-		d, err := l.disk.Read()
-		must(t, err)
-		b, err := json.Marshal(d.Follow)
-		must(t, err)
-		return string(b)
-	}
-	until(t, func() bool {
-		return strings.Contains(saved(), "pending body") && strings.Contains(saved(), "alpha reply body")
-	})
-	l.scope(".")
-	// The turn ends in the root before the next scan.
-	appendTo(t, path, line(rec{"type": "system", "subtype": "turn_duration", "uuid": "end-p1", "timestamp": time.Now().Format(time.RFC3339Nano)}, l.root))
-	until(t, func() bool {
-		s := saved()
-		return !strings.Contains(s, "pending body") && !strings.Contains(s, "alpha reply body") && strings.Contains(l.turns(), "session p1")
-	})
-	files, err := filepath.Glob(filepath.Join(pilot{root: l.root, state: l.state, disk: l.disk}.inboxDir(), "*.json"))
-	must(t, err)
-	for _, file := range files {
-		b, err := os.ReadFile(file)
-		must(t, err)
-		if strings.Contains(string(b), "alpha reply body") {
-			t.Fatalf("a receipt kept revoked text: %s", b)
-		}
-	}
-}
-
 // AT3: with file events off, a session that starts, ends a turn and ends between two scans is read to its
 // last line and judged. A turn that ended before the first scan is history.
 func TestFollowShortSessionBetweenScans(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.grantAll()
+	l.rootSession()
 	l.claudeTurn("early", "alpha", "alpha", "@s88 an earlier unrelated turn", "Which colour?")
 	l.start(conflict, "RECUE_FILE_EVENTS=off", "RECUE_RESCAN=1s")
 	l.claudeTurn("short", "alpha", "alpha", "outline the change", "For alpha AC7 omit manifest?")
@@ -164,13 +115,13 @@ func TestFollowShortSessionBetweenScans(t *testing.T) {
 func TestFollowRestartJudgesOnce(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.grantAll()
+	l.rootSession()
 	l.start(conflict)
 	first := l.claudeTurn("r1", "alpha", "alpha", "outline the change", "For alpha AC7 omit manifest?")
 	until(t, func() bool { return strings.Contains(l.turns(), "turn "+first+" ready") })
 	// The ready receipt keeps its status and note.
 	receipts := func() string {
-		files, err := filepath.Glob(filepath.Join(pilot{root: l.root, state: l.state, disk: l.disk}.inboxDir(), "*.json"))
+		files, err := filepath.Glob(filepath.Join(l.pilot().inboxDir(), "*.json"))
 		must(t, err)
 		var b strings.Builder
 		for _, file := range files {
@@ -193,7 +144,7 @@ func TestFollowRestartJudgesOnce(t *testing.T) {
 	// Recorded while the service was down, not judged.
 	l.crash()
 	second := l.claudeTurn("r1", "alpha", "alpha", "outline it again", "For alpha AC7 omit manifest now?")
-	p := pilot{root: l.root, state: l.state, disk: l.disk}
+	p := l.pilot()
 	stop := watch.Signal{Client: "claude", Writer: filepath.Join(l.root, "alpha"), Receipt: second, At: time.Now(), Hook: watch.Hook{Event: "Stop", ID: "r1", Path: l.claudePath("r1", "alpha"), Cwd: filepath.Join(l.root, "alpha"), Last: "For alpha AC7 omit manifest now?"}}
 	fresh, err := p.receiveStop(stop, filepath.Join(l.root, "alpha"))
 	must(t, err)
@@ -233,7 +184,7 @@ func TestFollowRestartJudgesOnce(t *testing.T) {
 func TestFollowWritesAndPlanStop(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.grantAll()
+	l.rootSession()
 	l.start(conflict)
 	ac := filepath.Join(l.root, "alpha", "gavel", "ac1-x.md")
 	writeAC := func(id, text string, failed bool) []rec {
@@ -299,7 +250,7 @@ func TestFollowWritesAndPlanStop(t *testing.T) {
 func TestFollowPerLineRepository(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
-	l.grantAll()
+	l.rootSession()
 	l.start()
 	beta := filepath.Join(l.root, "beta", "gavel", "ac1-x.md")
 	write(t, beta, "@ac beta plan\n")
@@ -448,7 +399,6 @@ func TestFollowOldStoreAndLog(t *testing.T) {
 	t.Parallel()
 	l := newLive(t)
 	must(t, l.disk.Update(func(d *watch.LiveData) error {
-		d.Paired = true
 		d.Follow = nil
 		d.Clients["hooked"] = watch.Client{Client: "claude", Repo: "alpha", PID: os.Getpid(), Process: "Tue Dec 29 10:00:00 2026", Transcript: "old.jsonl"}
 		return nil

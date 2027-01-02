@@ -33,15 +33,14 @@ type Hook struct {
 	Remote bool            `json:"tool_target_is_remote"`
 }
 type Signal struct {
-	Notice, Outcome string `json:",omitempty"`
-	Receipt         string `json:",omitempty"`
-	Source          string `json:",omitempty"` // the file that showed the session running
-	Hook            Hook
-	Client          string
-	Writer          string
-	PID             int
-	Process         string
-	At              time.Time
+	Receipt string `json:",omitempty"`
+	Source  string `json:",omitempty"` // the file that showed the session running
+	Hook    Hook
+	Client  string
+	Writer  string
+	PID     int
+	Process string
+	At      time.Time
 }
 
 func LastMarker(text string) bool {
@@ -142,9 +141,9 @@ func (d *LiveData) Open(v Version) bool {
 
 // Observe never invokes inference. Only a final marker paired with this turn's successful
 // write returns a candidate. User input and newer writes invalidate an outstanding decision.
-func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error) {
+func (d *LiveData) Observe(scope Scope, s Signal) (*Version, error) {
 	h := s.Hook
-	repo := scope.RepoOf(root, h.Cwd)
+	repo := scope.RepoOf(h.Cwd)
 	if h.ID == "" || !scope.Allows(repo) || s.Writer != "" && !scope.Allows(s.Writer) || h.Remote {
 		return nil, nil
 	}
@@ -158,8 +157,6 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 		d.shut(h.ID, s.At)
 		return nil, nil
 	}
-	c.AllRoot = scope.AllRoot
-	c.Sources = scope.Sources
 	c.Repo, c.Transcript, c.Client, c.PID, c.Process = repo, h.Path, s.Client, s.PID, s.Process
 	if s.Source != "" {
 		c.Source = s.Source
@@ -174,7 +171,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 			d.Clients[h.ID] = c
 			return nil, nil
 		}
-		if h.Event == "SessionStart" && !c.Opened.IsZero() && NoLaterInput(root, c) {
+		if h.Event == "SessionStart" && !c.Opened.IsZero() && NoLaterInput(c) {
 			d.Clients[h.ID] = c
 			return nil, nil
 		}
@@ -209,7 +206,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				return nil, nil
 			}
 			for _, p := range files {
-				rel, ok := planPath(root, h.Cwd, p.name, repo, scope)
+				rel, ok := planPath(h.Cwd, p.name, repo, scope)
 				if !ok {
 					continue
 				}
@@ -243,7 +240,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 			slices.Sort(files)
 			for _, file := range files {
 				change := changes[file]
-				rel, ok := planPath(root, h.Cwd, file, repo, scope)
+				rel, ok := planPath(h.Cwd, file, repo, scope)
 				if !ok || change.Type == "delete" || change.Move != "" {
 					continue
 				}
@@ -258,7 +255,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 			if json.Unmarshal(h.Input, &in) != nil {
 				return nil, errors.New("unreadable write hook")
 			}
-			rel, ok := planPath(root, h.Cwd, in.FilePath, repo, scope)
+			rel, ok := planPath(h.Cwd, in.FilePath, repo, scope)
 			if !ok {
 				return nil, nil
 			}
@@ -310,7 +307,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 					// Independent pending receipts remain available for either Stop.
 					continue
 				}
-				if prior := d.openVersion(id); prior != nil && StillCurrent(root, *prior) {
+				if prior := d.openVersion(id); prior != nil && StillCurrent(*prior) {
 					continue
 				}
 				d.shut(id, s.At)
@@ -372,9 +369,9 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				}
 			}
 		}
-		c.Boundary, confirmed, reason = transcriptBoundary(root, c, h, evidence)
+		c.Boundary, confirmed, reason = transcriptBoundary(c, h, evidence)
 		if reason == "" {
-			reason = laterInputReason(root, c)
+			reason = laterInputReason(c)
 		}
 		if reason != "" {
 			// Without a turn ID, a delayed hook may describe an earlier reply.
@@ -400,7 +397,7 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 				continue
 			}
 			prior := d.openVersion(id)
-			if !StillCurrent(root, *candidate) || prior != nil && prior.Text == candidate.Text && NoLaterInput(root, other) {
+			if !StillCurrent(*candidate) || prior != nil && prior.Text == candidate.Text && NoLaterInput(other) {
 				// Two live writers and no proof of supersession.
 				return nil, nil
 			}
@@ -459,24 +456,17 @@ func (d *LiveData) Observe(root string, scope Scope, s Signal) (*Version, error)
 	return nil, nil
 }
 
-func planPath(root, cwd, path, repo string, scope Scope) (string, bool) {
+func planPath(cwd, path, repo string, scope Scope) (string, bool) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(cwd, path)
 	}
-	rel, e := filepath.Rel(root, path)
-	if scope.AllRoot != "" {
-		rel = filepath.Clean(path)
-		root = "/"
-	}
+	rel := filepath.Clean(path)
 	r, ok := acRepo(rel)
-	if scope.AllRoot != "" && (!isWorkTree(r) || scope.RepoOf(root, r) != r) {
-		return "", false
-	}
-	if e != nil || !ok || (r != repo && !scope.Allows(r)) {
+	if !ok || !isWorkTree(r) || scope.RepoOf(r) != r || (r != repo && !scope.Allows(r)) {
 		return "", false
 	}
 	// A historical file may be gone. Check every surviving ancestor and reject
-	// even a dangling link rather than resolving it outside the granted tree.
+	// even a dangling link rather than resolving it outside the work tree.
 	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
 		st, err := os.Lstat(cur)
 		if err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -485,7 +475,7 @@ func planPath(root, cwd, path, repo string, scope Scope) (string, bool) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false
 		}
-		if cur == root {
+		if cur == "/" {
 			break
 		}
 		if filepath.Dir(cur) == cur {
@@ -507,8 +497,8 @@ func (d *LiveData) End(id string, at time.Time) { d.shut(id, at); delete(d.Clien
 
 // StillCurrent can only veto a tool-reconstructed version. Disk contents never supply
 // an author, an input to the judge, or a missing patch base.
-func StillCurrent(root string, v Version) bool {
-	b, e := readLiveFile(root, v.AC)
+func StillCurrent(v Version) bool {
+	b, e := readLiveFile(v.AC)
 	return e == nil && string(b) == v.Text
 }
 
@@ -524,7 +514,7 @@ type stopEvidence struct {
 	finished map[string]bool    // Successful plan writes since the latest user input.
 }
 
-func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence) (TranscriptBoundary, Version, string) {
+func transcriptBoundary(c Client, stop Hook, evidence stopEvidence) (TranscriptBoundary, Version, string) {
 	f, err := os.Open(c.Transcript)
 	if err != nil {
 		return TranscriptBoundary{}, Version{}, "transcript open failed"
@@ -547,8 +537,8 @@ func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence)
 	inTurn := false
 	folderVerified := false
 	var confirmed Version
-	replay := newLiveReplay(root)
-	replay.scope = Scope{AllRoot: c.AllRoot, Sources: c.Sources, resolved: map[string]string{}}
+	replay := newLiveReplay()
+	replay.scope = NewScope(true)
 	writes := c.Writes
 	if len(writes) == 0 && c.WriteTool != "" && c.Pending != "" {
 		writes = map[string]pendingWrite{c.WriteTool: {c.Pending, c.WriteHash}}
@@ -590,7 +580,7 @@ func transcriptBoundary(root string, c Client, stop Hook, evidence stopEvidence)
 				} else if r.Type == "turn_context" {
 					folderVerified = true
 				}
-				if inTurn && r.Type == "turn_context" && replay.scope.RepoOf(root, codexTurnCwd(line)) != c.Repo {
+				if inTurn && r.Type == "turn_context" && replay.scope.RepoOf(codexTurnCwd(line)) != c.Repo {
 					return TranscriptBoundary{}, Version{}, "turn_context repository changed"
 				}
 				if inTurn {
@@ -785,9 +775,9 @@ func AfterTurn(stop Signal) (typed bool, folder string, err error) {
 // NoLaterInput checks a verified plan stop's transcript. A queued or missed hook
 // must not turn an already answered plan into an open decision. An unreadable tail
 // gives no proof. Only the part after this stop can close it.
-func NoLaterInput(root string, c Client) bool { return laterInputReason(root, c) == "" }
+func NoLaterInput(c Client) bool { return laterInputReason(c) == "" }
 
-func laterInputReason(root string, c Client) string {
+func laterInputReason(c Client) string {
 	f, e := os.Open(c.Transcript)
 	if e != nil {
 		return "transcript reopen failed"
@@ -831,7 +821,7 @@ func laterInputReason(root string, c Client) string {
 				if cwd == "" {
 					return "turn_context missing absolute cwd"
 				}
-				if (Scope{AllRoot: c.AllRoot}).RepoOf(root, cwd) != c.Repo {
+				if NewScope(true).RepoOf(cwd) != c.Repo {
 					return "turn_context repository changed"
 				}
 			}

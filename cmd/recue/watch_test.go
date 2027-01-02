@@ -62,8 +62,8 @@ func fakeEmbed() int {
 		n++
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
-		if os.Getenv("RECUE_FAKE_REVOKE_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
-			if err := os.WriteFile(filepath.Join(os.Getenv("RECUE_STATE"), watch.ScopeFile), []byte(`{"sources":[]}`), 0600); err != nil {
+		if os.Getenv("RECUE_FAKE_OFF_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
+			if err := os.WriteFile(filepath.Join(os.Getenv("RECUE_STATE"), watch.ChoiceFile), []byte(`{"on":false}`), 0600); err != nil {
 				return 1
 			}
 		}
@@ -92,7 +92,8 @@ type watchWorld struct {
 	t0            time.Time
 }
 
-func newWatchWorld(t *testing.T, sources ...string) *watchWorld {
+// newWatchWorld makes the world. With observe, it saves the choice on; without, it saves no choice.
+func newWatchWorld(t *testing.T, observe bool) *watchWorld {
 	w := &watchWorld{world: newWorld(t), t0: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
 	w.claude, w.codex = filepath.Join(w.base, "claude"), filepath.Join(w.base, "codex")
 	bin := filepath.Join(w.base, "embedbin")
@@ -102,16 +103,17 @@ func newWatchWorld(t *testing.T, sources ...string) *watchWorld {
 	must(t, os.Symlink(exe, filepath.Join(bin, "embed")))
 	w.extra = []string{"CLAUDE_CONFIG_DIR=" + w.claude, "CODEX_HOME=" + w.codex,
 		"RECUE_TEST_EMBED=" + filepath.Join(bin, "embed")}
-	if sources != nil {
-		w.scope(sources...)
+	if observe {
+		w.choose(true)
 	}
 	return w
 }
 
-func (w *watchWorld) scope(sources ...string) {
+// choose saves the choice to observe or not, as recue install does.
+func (w *watchWorld) choose(on bool) {
 	must(w.t, os.MkdirAll(w.state, 0o700))
-	b, _ := json.Marshal(map[string][]string{"sources": sources})
-	must(w.t, os.WriteFile(filepath.Join(w.state, watch.ScopeFile), b, 0o600))
+	b, _ := json.Marshal(map[string]bool{"on": on})
+	must(w.t, os.WriteFile(filepath.Join(w.state, watch.ChoiceFile), b, 0o600))
 }
 
 // at returns the time m minutes after the world's start.
@@ -129,7 +131,16 @@ func (w *watchWorld) okW(extra []string, args ...string) string {
 	if code != 0 {
 		w.t.Fatalf("recue %v: exit %d\nstdout: %s\nstderr: %s", args, code, out, errs)
 	}
+	if args[0] == "backtest" {
+		out = w.short(out)
+	}
 	return out
+}
+
+// short names each path under the world's root relative to it, and the root itself as "the root", so that a
+// test can name a source as the backtest prints it without the temporary folder.
+func (w *watchWorld) short(out string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(out, w.root+"/", ""), w.root, "the root")
 }
 
 // embedRuns counts the runs of the fake embedder.
@@ -200,13 +211,17 @@ func (w *watchWorld) codexSession(sid, cwd string, msgs ...[2]string) {
 	w.codexClient(sid, cwd, "codex-tui", msgs...)
 }
 
-// codexClient writes a Codex rollout whose metadata names originator, from the terminal. It also holds a record
+// codexClient writes a Codex rollout whose metadata names originator, from the terminal, with one turn. It also holds a record
 // of a type recue does not read, with content that is not a list of blocks.
 func (w *watchWorld) codexClient(sid, cwd, originator string, msgs ...[2]string) {
 	var b strings.Builder
 	meta, _ := json.Marshal(rec{"type": "session_meta", "timestamp": w.at(0), "payload": rec{"id": sid,
 		"cwd": filepath.Join(w.root, cwd), "originator": originator, "source": "cli", "thread_source": "user"}})
 	b.Write(append(meta, '\n'))
+	// A turn's context proves the folder of the messages that follow it.
+	turn, _ := json.Marshal(rec{"type": "turn_context", "timestamp": w.at(0), "payload": rec{"turn_id": "turn-" + sid,
+		"cwd": filepath.Join(w.root, cwd)}})
+	b.Write(append(turn, '\n'))
 	other, _ := json.Marshal(rec{"type": "inter_agent_communication", "timestamp": w.at(0), "payload": rec{
 		"content": "a plain string @s96"}})
 	b.Write(append(other, '\n'))
@@ -239,11 +254,13 @@ func (w *watchWorld) commitAt(dir, msg, ts string) {
 
 // planAt writes beta's plan.md with one idea and commits it at minute m. It first replaces the link that
 // buildRoot leaves there.
+// planAt commits beta's plan at minute m. A session with a reply in beta makes its plan a source.
 func (w *watchWorld) planAt(idea string, m int) {
 	p := filepath.Join(w.root, "beta", "plan.md")
 	os.Remove(p)
 	write(w.t, p, "# Plan\n\n### Open\n"+idea)
 	w.commitAt(filepath.Join(w.root, "beta"), "plan", w.at(m))
+	w.claudeSession("beta-reader", "beta", "cli", reply(w.at(0), "@s10 noted"))
 }
 
 // acSession writes a session in alpha that writes AC n at minute m with text, then ends its turn at m+5.
@@ -256,7 +273,7 @@ func (w *watchWorld) acSession(sid string, n, m int, text string, before ...rec)
 // AT1, AT2
 func TestBacktestMatchesTypedMessagesAndPlanIdeasOnly(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, "alpha", "beta")
+	w := newWatchWorld(t, true)
 	w.planAt("\n- IE4: @s90 BETA-IDEA\n", 0)
 	w.claudeSession("s1", "beta", "cli", reply(w.at(1), "AGENT-REPLY"), user(w.at(2), "@s91 TYPED-GOAL"),
 		toolUse(w.at(3), "t1", "Bash", rec{"command": "ls"}), toolResult(w.at(4), "t1", false),
@@ -289,60 +306,71 @@ func TestBacktestMatchesTypedMessagesAndPlanIdeasOnly(t *testing.T) {
 	}
 }
 
-// AT3, AT4
-func TestBacktestReadsOnlyTheScope(t *testing.T) {
+// AT6: with observation off the backtest reads nothing, not even the embedder's setting, and names recue install.
+// With it on, it reads every session, calls the judge, and names a transcript folder it cannot read.
+func TestBacktestNeedsObservationOn(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t)
-	_, errs, code := w.run(nil, "backtest")
-	if code != 1 || !strings.Contains(errs, watch.ScopeFile) || w.embedRuns() != 0 {
-		t.Errorf("no scope: exit %d, %s", code, errs)
-	}
-	// With neither the scope nor an embedder set, the scope is named.
-	_, errs, code = w.recueIn(w.root, []string{"CLAUDE_CONFIG_DIR=" + w.claude}, "backtest")
-	if code != 1 || !strings.Contains(errs, watch.ScopeFile) {
-		t.Errorf("no scope and no embedder: exit %d, %s", code, errs)
-	}
-	w.scope(".", "alpha")
+	w := newWatchWorld(t, false)
+	off := "observation is off, so the backtest reads nothing; run recue install and answer on"
 	w.claudeSession("b1", "beta", "cli", user(w.at(1), "@s90 BETA-GOAL"))
 	p := filepath.Join(w.root, "beta", "gavel", "ac5-test.md")
 	w.claudeSession("b2", "beta", "cli", toolUse(w.at(10), "x", "Write", rec{"file_path": p, "content": "@ac BETA-AC"}),
 		toolResult(w.at(10), "x", false), user(w.at(11), "next"))
-	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
-	w.acSession("a1", 7, 10, "@ac plan")
-	out := w.okW(nil, "backtest", "--judge", "--max-calls", "5")
-	if strings.Contains(out, "BETA-GOAL") || strings.Contains(out, "ac5-test") || len(w.calls()) != 1 ||
-		strings.Contains(w.lastInput(), "BETA-GOAL") || !strings.Contains(out, "ROOT-GOAL") {
-		t.Errorf("a source outside the scope was read:\n%s", out)
+	hidden := filepath.Join(w.claude, "projects", "hidden")
+	must(t, os.MkdirAll(hidden, 0o700))
+	must(t, os.Chmod(hidden, 0))
+	t.Cleanup(func() { os.Chmod(hidden, 0o700) })
+	args := []string{"backtest", "--judge", "--max-calls", "5"}
+	for _, choose := range []bool{false, true} {
+		if choose {
+			w.choose(false)
+		}
+		out, errs, code := w.run(nil, args...)
+		if code != 1 || !strings.Contains(errs, off) || strings.Contains(out+errs, "hidden") || w.embedRuns() != 0 ||
+			len(w.calls()) != 0 {
+			t.Errorf("off: exit %d, %s%s", code, out, errs)
+		}
+		// With neither the choice nor an embedder set, the choice is named.
+		_, errs, code = w.recueIn(w.root, []string{"CLAUDE_CONFIG_DIR=" + w.claude}, args...)
+		if code != 1 || !strings.Contains(errs, off) {
+			t.Errorf("off and no embedder: exit %d, %s", code, errs)
+		}
+	}
+	w.choose(true)
+	out := w.okW(nil, args...)
+	calls := w.calls()
+	if !strings.Contains(out, "BETA-GOAL") || !strings.Contains(out, "beta/gavel/ac5-test.md, written") ||
+		len(calls) != 1 || !strings.Contains(calls[0].Input, "@ac BETA-AC") || !strings.Contains(calls[0].Input, "BETA-GOAL") ||
+		!strings.Contains(out, hidden) {
+		t.Errorf("on, %d calls:\n%s", len(calls), out)
 	}
 }
 
-// AT5
-func TestASourceRemovedDuringTheRunIsNotSent(t *testing.T) {
+// AT5: turning observation off during a run sends nothing more. The call in progress ends, and each later
+// candidate is not judged.
+func TestTurningOffDuringTheRunSendsNoMore(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
-	scope := filepath.Join(w.state, watch.ScopeFile)
-	out := w.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":["alpha"]}`}, "backtest", "--judge")
-	if len(w.calls()) != 1 || !strings.Contains(out, "not judged: no candidate's source is still listed") {
+	choice := filepath.Join(w.state, watch.ChoiceFile)
+	out := w.okW([]string{"RECUE_FAKE_WRITE=" + choice + `={"on":false}`}, "backtest", "--judge")
+	if len(w.calls()) != 1 || !strings.Contains(out, "not judged: observation is now off") {
 		t.Errorf("%d calls:\n%s", len(w.calls()), out)
 	}
-	// A later call keeps the candidates still listed and leaves out the removed one.
-	w2 := newWatchWorld(t, ".", "alpha", "beta")
+	// An unreadable choice meanwhile ends the run and names the file.
+	w2 := newWatchWorld(t, true)
 	twoACs(w2)
-	w2.claudeSession("b1", "beta", "cli", user(w2.at(2), "@s84 BETA-GOAL"))
-	scope = filepath.Join(w2.state, watch.ScopeFile)
-	w2.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
-	calls := w2.calls()
-	if len(calls) != 2 || !strings.Contains(calls[0].Input, "BETA-GOAL") || strings.Contains(calls[1].Input,
-		"BETA-GOAL") || !strings.Contains(calls[1].Input, "ROOT-GOAL") {
-		t.Errorf("%d calls; the last input:\n%s", len(calls), w2.lastInput())
+	choice = filepath.Join(w2.state, watch.ChoiceFile)
+	_, errs, code := w2.run([]string{"RECUE_FAKE_WRITE=" + choice + `={`}, "backtest", "--judge")
+	if code == 0 || len(w2.calls()) != 1 || !strings.Contains(errs, choice+" is not valid") {
+		t.Errorf("exit %d, %d calls: %s", code, len(w2.calls()), errs)
 	}
 }
 
 // AT6
 func TestAnArchiveSuppliesTheACAndItsGoal(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	archive := filepath.Join(w.base, "archive")
 	// Both sessions live only in the archive.
 	write(t, filepath.Join(archive, "r1.jsonl"), w.lines("r1", ".", "cli", user(w.at(1), "@s85 ARCHIVED-GOAL")))
@@ -354,7 +382,7 @@ func TestAnArchiveSuppliesTheACAndItsGoal(t *testing.T) {
 		t.Errorf("archive:\n%s", out)
 	}
 	// A longer archive copy of a live transcript adds its extra goal and version, and repeats none.
-	w2 := newWatchWorld(t, ".", "alpha")
+	w2 := newWatchWorld(t, true)
 	p := acPathIn(w2, 71)
 	goals := []rec{user(w2.at(1), "@s85 FIRST-GOAL"), user(w2.at(2), "@s84 EXTRA-GOAL")}
 	w2.claudeSession("r1", ".", "cli", goals[0])
@@ -376,7 +404,7 @@ func TestAnArchiveSuppliesTheACAndItsGoal(t *testing.T) {
 // AT7, AT8
 func TestBacktestRebuildsVersionsAndUsesTheWordingInForce(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha", "beta")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s81 ROOT-GOAL"))
 	w.planAt("\n- IE5: @s85 OLD-WORDING\n", 0)
 	w.planAt("\n- IE5: @s86 NEW-WORDING\n", 20)
@@ -411,7 +439,7 @@ func TestBacktestRebuildsVersionsAndUsesTheWordingInForce(t *testing.T) {
 // AT9
 func TestAWordingThatReturnsMatchesOnlyWhileInForce(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, "alpha", "beta")
+	w := newWatchWorld(t, true)
 	for i, text := range []string{"@s85 WORD-A", "@s86 WORD-B", "@s85 WORD-A"} {
 		w.planAt("\n- IE6: "+text+"\n", i*20)
 	}
@@ -424,7 +452,7 @@ func TestAWordingThatReturnsMatchesOnlyWhileInForce(t *testing.T) {
 		t.Errorf("A, B, A:\n%s", out)
 	}
 	// Of two wordings committed in the same second, the later is in force.
-	w2 := newWatchWorld(t, "alpha", "beta")
+	w2 := newWatchWorld(t, true)
 	w2.planAt("\n- IE6: @s85 WORD-A\n", 0)
 	w2.planAt("\n- IE6: @s86 WORD-B\n", 0)
 	w2.acSession("a1", 9, 30, "@ac plan")
@@ -436,7 +464,7 @@ func TestAWordingThatReturnsMatchesOnlyWhileInForce(t *testing.T) {
 // AT10
 func TestAGoalAfterTheWriteIsNotAMatch(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(9), "@s85 EARLY-GOAL"), user(w.at(11), "@s88 LATE-GOAL"))
 	w.acSession("a1", 10, 10, "@ac plan")
 	out := w.okW(nil, "backtest")
@@ -448,7 +476,7 @@ func TestAGoalAfterTheWriteIsNotAMatch(t *testing.T) {
 // AT11, AT12
 func TestTheThresholdAndTheTopFive(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	var recs []rec
 	for i, s := range []int{81, 82, 83, 84, 85, 86, 79} {
 		recs = append(recs, user(w.at(i+1), fmt.Sprintf("@s%d GOAL-%d", s, s)))
@@ -467,7 +495,7 @@ func TestTheThresholdAndTheTopFive(t *testing.T) {
 	if strings.Contains(out, "GOAL-81") || strings.Contains(out, "GOAL-79") || len(w.calls()) != 0 {
 		t.Errorf("top five holds more, or a call was made:\n%s", out)
 	}
-	w2 := newWatchWorld(t, ".", "alpha")
+	w2 := newWatchWorld(t, true)
 	recs = nil
 	for i, s := range []int{81, 82, 83, 79} {
 		recs = append(recs, user(w2.at(i+1), fmt.Sprintf("@s%d GOAL-%d", s, s)))
@@ -483,7 +511,7 @@ func TestTheThresholdAndTheTopFive(t *testing.T) {
 // AT11's long AC: a goal that matches only the last chunk of a long AC is among its matches.
 func TestAGoalMatchedByTheLastChunkOfALongAC(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@k1 TAIL-GOAL"), user(w.at(2), "@s85 HEAD-GOAL"))
 	long := "@ac " + strings.Repeat("word ", 400) + "\n\n" + strings.Repeat("more ", 300) + "@k1 the last part"
 	w.acSession("a1", 12, 10, long)
@@ -497,7 +525,7 @@ func TestAGoalMatchedByTheLastChunkOfALongAC(t *testing.T) {
 // AT13
 func TestBacktestLeavesOutTheOwnSessionAndRepositoryIdeas(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	write(t, filepath.Join(w.root, "alpha", "plan.md"), "# Plan\n\n### Open\n\n- IE3: @s90 ALPHA-IDEA\n")
 	w.commitAt(filepath.Join(w.root, "alpha"), "plan", w.at(0))
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
@@ -508,16 +536,17 @@ func TestBacktestLeavesOutTheOwnSessionAndRepositoryIdeas(t *testing.T) {
 	}
 }
 
-// AT13's names: an AC directly under a listed root, and one in a listed source whose name starts with a dot,
-// are replayed.
+// AT13's names: an AC directly under a work tree that holds other repositories, and one in a work tree whose
+// name starts with a dot, are replayed.
 func TestRootAndDotNamedACsAreReplayed(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha", ".tools")
+	w := newWatchWorld(t, true)
+	w.git(w.root, "init", "-q")
 	w.claudeSession("a1", "alpha", "cli", user(w.at(1), "@s85 ALPHA-GOAL"))
 	p := filepath.Join(w.root, "gavel", "ac6-test.md")
 	w.claudeSession("r1", ".", "cli", toolUse(w.at(10), "x", "Write", rec{"file_path": p, "content": "@ac ROOT-AC"}),
 		toolResult(w.at(10), "x", false), user(w.at(11), "next"))
-	must(t, os.MkdirAll(filepath.Join(w.root, ".tools"), 0o755))
+	w.git(w.root, "init", "-q", ".tools")
 	d := filepath.Join(w.root, ".tools", "gavel", "ac7-test.md")
 	w.claudeSession("d1", ".tools", "cli", toolUse(w.at(10), "x", "Write", rec{"file_path": d, "content": "@ac x"}),
 		toolResult(w.at(10), "x", false), user(w.at(11), "next"))
@@ -538,7 +567,7 @@ func twoACs(w *watchWorld) {
 // AT14
 func TestMaxCallsBoundsTheJudge(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	out := w.okW(nil, "backtest", "--judge", "--max-calls", "1")
 	if len(w.calls()) != 1 || !strings.Contains(out, "judge: no finding") ||
@@ -556,7 +585,7 @@ func (w *watchWorld) cases(body string) string {
 // AT15
 func TestThePrintedTimeNamesTheVersion(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	p := acPathIn(w, 80)
 	t1, t2 := w.t0.Add(10*time.Minute), w.t0.Add(10*time.Minute+700*time.Millisecond)
@@ -596,7 +625,7 @@ func TestThePrintedTimeNamesTheVersion(t *testing.T) {
 // AT16
 func TestAnUnrebuiltCaseCountsAsAMiss(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	w.claudeSession("a3", "alpha", "cli", toolUse(w.at(30), "e1", "Edit", rec{"file_path": acPathIn(w, 22),
 		"old_string": "x", "new_string": "y"}), toolResult(w.at(30), "e1", false), user(w.at(31), "next"))
@@ -659,7 +688,7 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 			return nil
 		}},
 		{"a source Git cannot read", "broken/plan.md: git rev-parse", func(w *watchWorld) []string {
-			w.scope(".", "alpha", "beta", "broken")
+			w.claudeSession("k1", "broken", "cli", reply(w.at(0), "@s10 noted"))
 			return nil
 		}},
 		{"a null Codex source", "line 1 has no client or source", func(w *watchWorld) []string {
@@ -680,21 +709,6 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 		}},
 		{"a missing archive", "no such file or directory", func(w *watchWorld) []string {
 			return []string{"--transcripts", filepath.Join(w.base, "no-archive")}
-		}},
-		{"a linked source inside a work tree", "linked/plan.md: git log", func(w *watchWorld) []string {
-			// The link's own folders hold no .git entry; its target's do, and Git cannot read that history.
-			sub := filepath.Join(w.root, "alpha", "sub")
-			write(w.t, filepath.Join(sub, "plan.md"), "### Open\n\n- IE1: x\n")
-			w.commitAt(filepath.Join(w.root, "alpha"), "sub", w.at(0))
-			must(w.t, os.Symlink(sub, filepath.Join(w.root, "linked")))
-			head := strings.TrimSpace(w.git(filepath.Join(w.root, "alpha"), "rev-parse", "HEAD"))
-			must(w.t, os.Remove(filepath.Join(w.root, "alpha", ".git", "objects", head[:2], head[2:])))
-			w.scope(".", "beta", "linked")
-			return nil
-		}},
-		{"a missing source", "the listed source cannot be read", func(w *watchWorld) []string {
-			w.scope(".", "alpha", "beta", "gone")
-			return nil
 		}},
 		{"Codex record without its payload", "line 2 has no payload", func(w *watchWorld) []string {
 			w.codexSession("c1", "beta")
@@ -729,7 +743,7 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 				filepath.Join(w.root, "beta")+`"}}`+"\n")
 			return nil
 		}},
-		{"Codex item without its type", "line 3 has no payload type", func(w *watchWorld) []string {
+		{"Codex item without its type", "line 4 has no payload type", func(w *watchWorld) []string {
 			w.codexSession("c1", "beta")
 			appendTo(w.t, filepath.Join(w.codex, "sessions", "2026", "12", "01", "rollout-c1.jsonl"),
 				`{"type":"response_item","timestamp":"`+w.at(1)+`","payload":{}}`+"\n")
@@ -738,7 +752,7 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 		{"a link to a missing Git folder", "linked/plan.md: git rev-parse", func(w *watchWorld) []string {
 			write(w.t, filepath.Join(w.root, "linked", ".git"), "gitdir: "+filepath.Join(w.base, "nowhere")+"\n")
 			write(w.t, filepath.Join(w.root, "linked", "plan.md"), "### Open\n\n- IE1: x\n")
-			w.scope(".", "alpha", "beta", "linked")
+			w.claudeSession("k1", "linked", "cli", reply(w.at(0), "@s10 noted"))
 			return nil
 		}},
 		{"a link to a folder in an archive", "a link to a folder is not followed", func(w *watchWorld) []string {
@@ -754,7 +768,7 @@ func TestEachIncompleteInputMakesTheVerdictInconclusive(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			w := newWatchWorld(t, ".", "alpha", "beta")
+			w := newWatchWorld(t, true)
 			twoACs(w)
 			args := append([]string{"backtest", "--cases", w.cases(passing)}, c.spoil(w)...)
 			out := w.okW(nil, args...)
@@ -786,7 +800,7 @@ func appendTo(t *testing.T, p, s string) {
 // problem.
 func TestALastLineWithoutItsNewline(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.acSession("a1", 20, 10, "@ac plan")
 	body := w.lines("r1", ".", "cli", user(w.at(1), "@s85 LAST-GOAL"))
 	write(t, w.claudePath("r1", "."), strings.TrimSuffix(body, "\n"))
@@ -799,18 +813,14 @@ func TestALastLineWithoutItsNewline(t *testing.T) {
 	}
 }
 
-// Inputs that are no problem: an archive named by a link, a session outside the root with a bad line, Codex
-// words as plain text, and a finding needs its gap.
+// Inputs that are no problem: an archive named by a link, Codex words as plain text, and a finding needs its gap.
 func TestInputsThatAreNoProblem(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.acSession("a1", 20, 10, "@ac plan")
 	archive := filepath.Join(w.base, "archive")
 	write(t, filepath.Join(archive, "r1.jsonl"), w.lines("r1", ".", "cli", user(w.at(1), "@s85 LINKED-GOAL")))
 	must(t, os.Symlink(archive, filepath.Join(w.base, "link")))
-	outside := filepath.Join(w.claude, "projects", "outside", "o1.jsonl")
-	write(t, outside, `{"type":"user","timestamp":"`+w.at(1)+`","sessionId":"o1","cwd":"/elsewhere",`+
-		`"entrypoint":"cli","message":{"role":"user","content":"hi"}}`+"\n{not json\n")
 	line, _ := json.Marshal(rec{"type": "response_item", "timestamp": w.at(2), "payload": rec{"type": "message",
 		"role": "user", "content": "@s84 PLAIN-CODEX-GOAL"}})
 	w.codexSession("c1", ".")
@@ -822,7 +832,7 @@ func TestInputsThatAreNoProblem(t *testing.T) {
 		t.Errorf("no problem:\n%s", out)
 	}
 	// With no Claude history at all, the run is still complete.
-	w2 := newWatchWorld(t, ".", "alpha")
+	w2 := newWatchWorld(t, true)
 	w2.codexSession("c1", ".", [2]string{"user", "@s85 ONLY-CODEX"})
 	if out := w2.okW(nil, "backtest"); strings.Contains(out, "incomplete") {
 		t.Errorf("no Claude folder:\n%s", out)
@@ -835,25 +845,10 @@ func TestInputsThatAreNoProblem(t *testing.T) {
 	}
 }
 
-// Removing the source of the session that wrote an AC keeps that AC from later calls.
-func TestAWritersSourceRemovedDuringTheRunIsNotSent(t *testing.T) {
-	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha", "beta")
-	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
-	w.acSession("a1", 20, 10, "@ac first plan")
-	w.claudeSession("b1", "beta", "cli", toolUse(w.at(20), "x", "Write", rec{"file_path": acPathIn(w, 21),
-		"content": "@ac second plan"}), toolResult(w.at(20), "x", false), user(w.at(21), "next"))
-	scope := filepath.Join(w.state, watch.ScopeFile)
-	out := w.okW([]string{"RECUE_FAKE_WRITE=" + scope + `={"sources":[".","alpha"]}`}, "backtest", "--judge")
-	if len(w.calls()) != 1 || !strings.Contains(out, "not judged: the AC's source, or its writer's, is no longer listed") {
-		t.Errorf("%d calls:\n%s", len(w.calls()), out)
-	}
-}
-
 // Two messages at one time are two goals, and goal words across a split inside a word are found.
 func TestGoalsKeepTheirOwnIdentity(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	token := strings.Repeat("a", 1490) + "SPLITWORD" + strings.Repeat("b", 100)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 TWIN-ONE"), user(w.at(1), "@s84 TWIN-TWO"),
 		user(w.at(2), "@s83 "+token))
@@ -870,17 +865,17 @@ func TestGoalsKeepTheirOwnIdentity(t *testing.T) {
 // AT18, AT24
 func TestTheChunkLimitHoldsBeforeEmbedding(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	// Goals: ROOT-GOAL and next, twice; AC chunks: two.
-	scopeBytes, _ := os.ReadFile(filepath.Join(w.state, watch.ScopeFile))
+	scopeBytes, _ := os.ReadFile(filepath.Join(w.state, watch.ChoiceFile))
 	out := w.okW(nil, "backtest")
 	m := regexp.MustCompile(`chunks found (\d+) \((\d+) of goals\), embedded (\d+), in \d+m \d+s`).FindStringSubmatch(out)
 	if m == nil || m[1] != m[3] || m[1] != strconv.Itoa(w.embedded()) || w.embedRuns() != 1 {
 		t.Fatalf("no chunk line, or another count embedded (%d):\n%s", w.embedded(), out)
 	}
 	es, _ := os.ReadDir(w.state)
-	if b, _ := os.ReadFile(filepath.Join(w.state, watch.ScopeFile)); len(es) != 1 || string(b) != string(scopeBytes) {
+	if b, _ := os.ReadFile(filepath.Join(w.state, watch.ChoiceFile)); len(es) != 1 || string(b) != string(scopeBytes) {
 		t.Errorf("the run wrote to the state folder: %d entries", len(es))
 	}
 	// A judged run adds only what a judge call leaves: its log lines and the log's lock, the judge lock, and
@@ -888,11 +883,11 @@ func TestTheChunkLimitHoldsBeforeEmbedding(t *testing.T) {
 	w.okW(nil, "backtest", "--judge", "--max-calls", "1")
 	es, _ = os.ReadDir(w.state)
 	for _, e := range es {
-		if !slices.Contains([]string{watch.ScopeFile, "log.jsonl", "log.lock", "event.lock", "calls"}, e.Name()) {
+		if !slices.Contains([]string{watch.ChoiceFile, "log.jsonl", "log.lock", "event.lock", "calls"}, e.Name()) {
 			t.Errorf("a judged run wrote %s", e.Name())
 		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(w.state, watch.ScopeFile)); string(b) != string(scopeBytes) {
+	if b, _ := os.ReadFile(filepath.Join(w.state, watch.ChoiceFile)); string(b) != string(scopeBytes) {
 		t.Errorf("a judged run changed the scope file")
 	}
 	n, _ := strconv.Atoi(m[1])
@@ -915,7 +910,7 @@ func TestTheChunkLimitHoldsBeforeEmbedding(t *testing.T) {
 // AT19
 func TestABadFindingIsDroppedAndLogged(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	finding := func(goal, ac, quote string) []string {
 		return []string{fmt.Sprintf(`RECUE_FAKE_ANSWER={"finding":{"goal":%q,"ac_quote":%q,"goal_quote":%q,`+
@@ -945,7 +940,7 @@ func TestABadFindingIsDroppedAndLogged(t *testing.T) {
 // and logged. The call gets a $2 budget. The test writes the limits out apart from the constants.
 func TestTwoJudgesShareTheCap(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	w.acSession("a1", 30, 10, "@ac plan")
 	// 28 calls today, and one release call a release before v0.11.0 logged today, as it wrote it: 29 in all.
@@ -1010,7 +1005,7 @@ func gone(pid int) bool {
 // clears its folder under the lock.
 func TestAJudgeCallOutlivesItsKilledRecue(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	exe, err := os.Executable()
 	must(t, err)
@@ -1053,7 +1048,7 @@ func TestAJudgeCallOutlivesItsKilledRecue(t *testing.T) {
 // without the caller's session variables.
 func TestTheJudgeCallIsReadOnlyToolFreeAndAlone(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	var extra []string
 	for _, k := range supervisorVars {
@@ -1087,7 +1082,7 @@ func TestTheJudgeCallIsReadOnlyToolFreeAndAlone(t *testing.T) {
 // inconclusive, and none counts as silence.
 func TestAnUnjudgedCaseMakesTheVerdictInconclusive(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	p := w.cases(`{"pass":{"retrieved":1,"conflicts":0,"agreements":1},"cases":[` +
 		`{"ac":"alpha/gavel/ac20-test.md","label":"conflict","goal":"ROOT-GOAL"},` +
@@ -1119,7 +1114,7 @@ func TestAnUnjudgedCaseMakesTheVerdictInconclusive(t *testing.T) {
 // AT22
 func TestTheVerdictAndItsOutcomes(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"), user(w.at(2), "@s83 OTHER-GOAL"),
 		user(w.at(3), "UNRELATED-GOAL"))
 	w.acSession("a1", 20, 10, "@ac first plan")
@@ -1175,7 +1170,7 @@ func TestTheVerdictAndItsOutcomes(t *testing.T) {
 // AT23
 func TestGoalWordsMustNameOneGoalAndWindowsCount(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha", "beta")
+	w := newWatchWorld(t, true)
 	twoACs(w)
 	w.claudeSession("b1", "beta", "cli", user(w.at(2), "@s50 ROOT-GOAL again"))
 	p := w.cases(`{"pass":{"retrieved":0,"conflicts":0,"agreements":0},"cases":[` +
@@ -1186,7 +1181,7 @@ func TestGoalWordsMustNameOneGoalAndWindowsCount(t *testing.T) {
 		t.Errorf("two goals: exit %d, %s", code, errs)
 	}
 	// A goal's second window and an AC's second window each count.
-	w2 := newWatchWorld(t, ".", "alpha")
+	w2 := newWatchWorld(t, true)
 	w2.claudeSession("r1", ".", "cli", user(w2.at(1), "@split @s88 WINDOW-GOAL"))
 	w2.acSession("a1", 20, 10, "@split @ac plan")
 	if out := w2.okW(nil, "backtest"); !strings.Contains(out, "0.880 the root session r1") {
@@ -1194,10 +1189,10 @@ func TestGoalWordsMustNameOneGoalAndWindowsCount(t *testing.T) {
 	}
 }
 
-// A listed folder inside a larger repository reads its own plan.md, not the repository's.
-func TestAFolderInsideARepositoryReadsItsOwnPlan(t *testing.T) {
+// A session in a folder inside a larger repository reads the repository's plan.md, not the folder's.
+func TestAFolderInsideARepositoryReadsTheRepositoryPlan(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, "web", "alpha")
+	w := newWatchWorld(t, true)
 	write(t, filepath.Join(w.root, "plan.md"), "# Plan\n\n### Open\n\n- IE1: @s90 ROOT-IDEA\n")
 	write(t, filepath.Join(w.root, "web", "plan.md"), "# Plan\n\n### Open\n\n- IE1: @s91 WEB-IDEA\n")
 	w.git(w.root, "init", "-q")
@@ -1207,8 +1202,9 @@ func TestAFolderInsideARepositoryReadsItsOwnPlan(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("commit: %v %s", err, b)
 	}
+	w.claudeSession("s1", "web", "cli", reply(w.at(0), "@s10 noted"))
 	w.acSession("a1", 20, 10, "@ac plan")
-	if out := w.okW(nil, "backtest"); !strings.Contains(out, "WEB-IDEA") || strings.Contains(out, "ROOT-IDEA") ||
+	if out := w.okW(nil, "backtest"); !strings.Contains(out, "ROOT-IDEA") || strings.Contains(out, "WEB-IDEA") ||
 		strings.Contains(out, "incomplete") {
 		t.Errorf("plans:\n%s", out)
 	}
@@ -1218,7 +1214,7 @@ func TestAFolderInsideARepositoryReadsItsOwnPlan(t *testing.T) {
 // still counts.
 func TestTypedWordsAreKept(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "Caveat: @s85 CAVEAT-GOAL"),
 		user(w.at(2), "[Request interrupted by user] @s95"))
 	p := acPathIn(w, 20)
@@ -1235,10 +1231,10 @@ func TestTypedWordsAreKept(t *testing.T) {
 	}
 }
 
-// Only a listed session the user types in gives ACs, and a broken transcript outside the scope is no input.
-func TestOnlyListedInteractiveSessionsGiveACs(t *testing.T) {
+// Only a session the user types in gives ACs, in any folder.
+func TestOnlyInteractiveSessionsGiveACs(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	write := func(sid, cwd, entrypoint string, n int) {
 		w.claudeSession(sid, cwd, entrypoint, toolUse(w.at(10), "x", "Write", rec{"file_path": acPathIn(w, n),
@@ -1247,9 +1243,8 @@ func TestOnlyListedInteractiveSessionsGiveACs(t *testing.T) {
 	write("b1", "beta", "cli", 31)
 	write("s1", "alpha", "sdk-cli", 32)
 	write("a1", "alpha", "cli", 33)
-	appendTo(t, w.claudePath("b1", "beta"), "{not json\n")
 	out := w.okW(nil, "backtest")
-	if strings.Contains(out, "ac31") || strings.Contains(out, "ac32") || !strings.Contains(out, "ac33-test.md, written") ||
+	if !strings.Contains(out, "ac31-test.md, written") || strings.Contains(out, "ac32") || !strings.Contains(out, "ac33-test.md, written") ||
 		strings.Contains(out, "incomplete") {
 		t.Errorf("sessions:\n%s", out)
 	}
@@ -1258,7 +1253,7 @@ func TestOnlyListedInteractiveSessionsGiveACs(t *testing.T) {
 // One goal holds one place in the top 5, and goal words across a chunk's edge are found.
 func TestOneGoalHoldsOnePlace(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	var long strings.Builder
 	for i := range 6 {
 		fmt.Fprintf(&long, "@s90 LONG-GOAL part %d ", i)
@@ -1284,8 +1279,11 @@ func TestOneGoalHoldsOnePlace(t *testing.T) {
 // Ideas below a very long plan.md line are read.
 func TestALongPlanLineHidesNoIdea(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	write(t, filepath.Join(w.root, "plan.md"), "# Plan\n\n"+strings.Repeat("x", 5<<20)+"\n\n### Open\n\n- IE1: @s90 LATE-IDEA\n")
+	// A session in the root, made a work tree, makes its plan a source.
+	w.git(w.root, "init", "-q")
+	w.claudeSession("r0", ".", "cli", reply(w.at(0), "@s10 noted"))
 	w.acSession("a1", 20, 10, "@ac plan")
 	// The root's working tree is dated by the run, so a version written now sees it.
 	w.claudeSession("a2", "alpha", "cli", toolUse(time.Now().Add(time.Hour).Format(time.RFC3339), "x", "Write",
@@ -1299,7 +1297,7 @@ func TestALongPlanLineHidesNoIdea(t *testing.T) {
 // An AC past the judge's limit is not judged.
 func TestALongACIsNotJudged(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(1), "@s85 ROOT-GOAL"))
 	w.acSession("a1", 20, 10, "@ac "+strings.Repeat("word ", 11000))
 	out := w.okW(nil, "backtest", "--judge")
@@ -1311,7 +1309,7 @@ func TestALongACIsNotJudged(t *testing.T) {
 // A write without its text is not rebuilt, and the earliest time read is the earliest in any order.
 func TestAWriteWithoutItsTextIsNotRebuilt(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".", "alpha")
+	w := newWatchWorld(t, true)
 	w.claudeSession("r1", ".", "cli", user(w.at(5), "@s85 LATER-GOAL"), user(w.at(1), "@s84 EARLIER-GOAL"))
 	w.claudeSession("a1", "alpha", "cli", toolUse(w.at(10), "x", "Write", rec{"file_path": acPathIn(w, 20)}),
 		toolResult(w.at(10), "x", false), user(w.at(11), "next"))

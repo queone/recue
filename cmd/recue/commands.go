@@ -3,33 +3,10 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 
 	"github.com/queone/recue/internal/notes"
 	"github.com/queone/recue/internal/state"
 )
-
-// rootDir returns the real path of the root: $RECUE_ROOT, else ~/code.
-func rootDir() (string, error) {
-	root := os.Getenv("RECUE_ROOT")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("cannot find the home folder: %w; set RECUE_ROOT and rerun", err)
-		}
-		root = filepath.Join(home, "code")
-	}
-	real, err := filepath.Abs(root)
-	if err == nil {
-		real, err = filepath.EvalSymlinks(real)
-	}
-	if err != nil {
-		return "", fmt.Errorf("the root %s cannot be read (%v); set RECUE_ROOT to the folder that holds your "+
-			"repositories, then rerun", root, err)
-	}
-	return real, nil
-}
 
 // store returns the state folder, created when create is true.
 func store(create bool) (notes.Store, error) {

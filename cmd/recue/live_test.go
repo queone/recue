@@ -42,10 +42,13 @@ func startLive(t *testing.T, options ...string) *liveWorld {
 // newLive makes the world, with session a running in the root, and starts no service.
 func newLive(t *testing.T) *liveWorld {
 	t.Helper()
-	w := newWatchWorld(t, ".", "alpha")
-	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
-	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: filepath.Join("/tmp", fmt.Sprintf("recue-%d-%s", os.Getuid(), notes.RootKey(dir)), "live.sock"), locks: map[string]*os.File{}, paths: map[string]string{}}
+	w := newWatchWorld(t, true)
+	dir := filepath.Join(w.state, "watch", "store")
+	l := &liveWorld{watchWorld: w, disk: watch.LiveStore{Dir: dir}, socket: serviceSocket(dir), locks: map[string]*os.File{}, paths: map[string]string{}}
+	// The root is a work tree, and an earlier session's reply there makes its plan a source.
+	w.git(w.root, "init", "-q")
 	write(t, filepath.Join(w.root, "plan.md"), "- IE1: @s98 keep manifest\n")
+	w.claudeSession("root-reader", ".", "cli", reply(time.Now().Add(-time.Hour).Format(time.RFC3339Nano), "@s10 noted"))
 	write(t, filepath.Join(w.root, "alpha", "plan.md"), "- IE1: @s99 same-repo decoy\n")
 	for _, d := range []string{filepath.Join(l.codex, "sessions", time.Now().Format("2006/01/02")), filepath.Join(l.codex, "thread-writer-locks"), filepath.Join(l.claude, "projects"), filepath.Join(l.claude, "sessions")} {
 		must(t, os.MkdirAll(d, 0o700))
@@ -86,9 +89,6 @@ func newLive(t *testing.T) *liveWorld {
 // start starts the service and waits until its first scan is done.
 func (l *liveWorld) start(options ...string) {
 	l.t.Helper()
-	if scope, err := watch.LoadScope(l.state, l.root); err == nil && scope.AllRoot != "" {
-		l.socket = serviceSocket(filepath.Join(l.state, "watch", "sessions"))
-	}
 	exe, e := os.Executable()
 	must(l.t, e)
 	cmd := exec.Command(exe, "watch-service")
@@ -199,7 +199,7 @@ const conflict = `RECUE_FAKE_ANSWER={"finding":{"decision":"Approve this export"
 // turns gives the turn receipts as recue log lists them.
 func (l *liveWorld) turns() string {
 	var b bytes.Buffer
-	_ = pilot{root: l.root, state: l.state, disk: l.disk}.listTurns(&b)
+	_ = l.pilot().listTurns(&b)
 	return b.String()
 }
 
@@ -218,12 +218,13 @@ func TestPendingCodexFolderBlocksJudge(t *testing.T) {
 	if d.Incomplete == "" || len(l.calls()) != 0 {
 		t.Fatal("judged incomplete scope")
 	}
-	ctx := fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":"pending","cwd":%q}}`, filepath.Join(l.root, "excluded")) + "\n"
+	// Once the turn names its folder, any folder, the goal is evidence.
+	ctx := fmt.Sprintf(`{"type":"turn_context","payload":{"turn_id":"pending","cwd":%q}}`, filepath.Join(l.root, "elsewhere")) + "\n"
 	write(t, file, header+task+word+ctx)
 	l.plan("two")
 	until(t, func() bool { d, _ := l.disk.Read(); return len(d.Notices) == 1 })
-	if len(l.calls()) != 1 || strings.Contains(l.lastInput(), "private pending goal") {
-		t.Fatal("wrong recovery or scope")
+	if len(l.calls()) != 1 || !strings.Contains(l.lastInput(), "private pending goal") {
+		t.Fatal("wrong recovery")
 	}
 }
 
@@ -265,23 +266,23 @@ func TestLiveQuestionAndFeedback(t *testing.T) {
 	}
 }
 
-func TestLiveSilentOrRevoked(t *testing.T) {
+func TestLiveSilentOrOff(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"silence", "bad quote", "revoke", "late"} {
+	for _, mode := range []string{"silence", "bad quote", "off", "late"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var opts []string
 			if mode == "bad quote" {
 				opts = []string{strings.Replace(conflict, "omit manifest", "unknown quote", 1)}
 			}
-			if mode == "late" || mode == "revoke" {
+			if mode == "late" || mode == "off" {
 				opts = []string{conflict, "RECUE_FAKE_WAIT_GATE=1"}
 			}
 			l := startLive(t, opts...)
 			l.plan("one")
 			until(t, func() bool { return len(l.calls()) > 0 })
-			if mode == "revoke" {
-				l.scope("alpha")
+			if mode == "off" {
+				l.choose(false)
 			}
 			if mode == "late" {
 				l.send("a", "two", "UserPromptSubmit", "")
@@ -292,13 +293,11 @@ func TestLiveSilentOrRevoked(t *testing.T) {
 				d, _ := l.disk.Read()
 				turns := l.turns()
 				switch mode {
-				case "revoke":
-					for _, g := range d.Compass {
-						if g.Repo == "." {
-							return false
-						}
-					}
-					return len(d.Notices) == 0
+				case "off":
+					// AT5: turning observation off during a held call gives no note, ends the service after the
+					// call, and keeps the saved data.
+					_, e := os.Stat(l.socket)
+					return len(d.Notices) == 0 && len(d.Trail) > 0 && !strings.Contains(turns, "ready") && os.IsNotExist(e)
 				case "late":
 					return strings.Contains(turns, "turn one late")
 				case "silence":
@@ -336,7 +335,7 @@ func TestLiveAndABacktestShareLastSlot(t *testing.T) {
 	l.plan("shared")
 	until(t, func() bool { return len(l.calls()) == 1 })
 	// Another judge, such as a backtest's, finds the lock held before it counts the cap.
-	if _, _, _, err := judge(notes.Store{Dir: l.state}, l.root, watch.Version{AC: "alpha/gavel/ac9-x.md",
+	if _, _, _, err := judge(notes.Store{Dir: l.state}, watch.Version{AC: filepath.Join(l.root, "alpha/gavel/ac9-x.md"),
 		Time: time.Now()}, nil); !errors.Is(err, notes.ErrBusy) {
 		t.Fatalf("a second judge did not reach the shared lock: %v", err)
 	}
@@ -360,7 +359,7 @@ func TestUnsafeSocketDirectory(t *testing.T) {
 }
 func TestLiveRootMiss(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".")
+	w := newWatchWorld(t, true)
 	w.okW(nil, "missed", "gavel/ac1-test.md", ".", "root evidence")
 	if !strings.Contains(w.okW(nil, "log"), "root evidence") {
 		t.Fatal("lost root AC miss")
@@ -369,46 +368,70 @@ func TestLiveRootMiss(t *testing.T) {
 
 func TestLogCountsTrackedSessionsByClient(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".")
-	disk := watch.LiveStore{Dir: filepath.Join(w.state, "watch", notes.RootKey(w.root))}
+	w := newWatchWorld(t, true)
+	disk := watch.LiveStore{Dir: filepath.Join(w.state, "watch", "store")}
 	must(t, disk.Update(func(d *watch.LiveData) error {
-		d.Clients["a"] = watch.Client{Client: "codex", Repo: "."}
-		d.Clients["b"] = watch.Client{Client: "codex", Repo: "."}
-		d.Clients["c"] = watch.Client{Client: "claude", Repo: "."}
-		d.Clients["excluded"] = watch.Client{Client: "claude", Repo: "other"}
+		d.Clients["a"] = watch.Client{Client: "codex", Repo: w.root}
+		d.Clients["b"] = watch.Client{Client: "codex", Repo: w.root}
+		d.Clients["c"] = watch.Client{Client: "claude", Repo: w.root}
+		d.Clients["d"] = watch.Client{Client: "claude", Repo: filepath.Join(w.base, "elsewhere")}
 		return nil
 	}))
-	if got := w.okW(nil, "log"); !strings.Contains(got, "tracked sessions: 3 (Claude Code: 1, Codex: 2)\n") {
+	if got := w.okW(nil, "log"); !strings.Contains(got, "tracked sessions: 4 (Claude Code: 2, Codex: 2)\n") {
 		t.Fatal(got)
 	}
 }
 
-func TestScopeRecoveryAndOfflineExpiry(t *testing.T) {
+// AT3: while observation is off, missed, close and log still work. Log says that observation is off, names a saved
+// choice that it cannot read, and shows the records that the 30-day limit keeps.
+func TestLogWhileOff(t *testing.T) {
 	t.Parallel()
-	w := newWatchWorld(t, ".")
+	w := newWatchWorld(t, false)
 	w.okW(nil, "missed", "gavel/ac1-test.md", ".", "keep my feedback")
-	dir := filepath.Join(w.state, "watch", notes.RootKey(w.root))
-	disk := watch.LiveStore{Dir: dir}
+	disk := watch.LiveStore{Dir: filepath.Join(w.state, "watch", "store")}
 	must(t, disk.Update(func(d *watch.LiveData) error {
-		d.Misses = append(d.Misses, watch.Miss{Plan: "expired", Repo: ".", Source: ".", Time: time.Now().Add(-31 * 24 * time.Hour), Evidence: "expired feedback"})
+		d.Misses = append(d.Misses, watch.Miss{Plan: "expired", Repo: w.root, Source: w.root, Time: time.Now().Add(-31 * 24 * time.Hour), Evidence: "expired feedback"})
+		d.Notices["W-sent"] = watch.Notice{ID: "W-sent", Repo: w.root, GoalRepo: w.root, Opened: time.Now(), Offered: time.Now(), TurnStatus: "delivered"}
 		return nil
 	}))
-	for _, invalid := range []string{"{", "{}", "null"} {
-		write(t, filepath.Join(w.state, watch.ScopeFile), invalid)
-		_, _, code := w.run(nil, "log")
-		if code == 0 {
-			t.Fatalf("accepted scope %s", invalid)
+	w.okW(nil, "close", "W-sent", "useful", "closed while off")
+	kept := func(got string) {
+		t.Helper()
+		if !strings.Contains(got, "keep my feedback") || !strings.Contains(got, "verdict=useful") || !strings.Contains(got, "closed while off") ||
+			strings.Contains(got, "expired feedback") {
+			t.Fatal(got)
 		}
 	}
-	w.scope(".")
+	off := "observation is off; run recue install and answer on to start it"
 	got := w.okW(nil, "log")
-	if !strings.Contains(got, "keep my feedback") || strings.Contains(got, "expired feedback") {
+	if !strings.Contains(got, off) {
 		t.Fatal(got)
 	}
+	kept(got)
+	choice := filepath.Join(w.state, watch.ChoiceFile)
+	for _, invalid := range []string{"{", "{}", "null", `{"on":true,"sources":[]}`} {
+		write(t, choice, invalid)
+		got = w.okW(nil, "log")
+		if !strings.Contains(got, "observation is off: "+choice+" is not valid; run recue install to choose on or off") {
+			t.Fatalf("choice %s:\n%s", invalid, got)
+		}
+		kept(got)
+	}
+	w.choose(false)
+	if got = w.okW(nil, "log"); !strings.Contains(got, off) {
+		t.Fatal(got)
+	}
+	w.choose(true)
+	got = w.okW(nil, "log")
+	if strings.Contains(got, "observation is off") {
+		t.Fatal(got)
+	}
+	kept(got)
 }
+
 func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 	t.Parallel()
-	for _, loss := range []string{"truncated", "incomplete", "scope"} {
+	for _, loss := range []string{"truncated", "incomplete", "choice", "off and on"} {
 		t.Run(loss, func(t *testing.T) {
 			t.Parallel()
 			l := startLive(t, conflict, "RECUE_FAKE_WAIT_GATE=1")
@@ -419,13 +442,18 @@ func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 				write(t, l.thread("a"), "")
 			case "incomplete":
 				must(t, l.disk.Update(func(d *watch.LiveData) error { d.Incomplete = "read failed"; return nil }))
-			case "scope":
-				write(t, filepath.Join(l.state, watch.ScopeFile), "{")
-				_, _, code := l.run(nil, "log")
-				if code == 0 {
-					t.Fatal("accepted invalid scope")
+			case "choice":
+				// AT4 and AT5: a choice that cannot be read is off. The held call gives no note, the service ends
+				// after it, and log names the cause.
+				choice := filepath.Join(l.state, watch.ChoiceFile)
+				write(t, choice, "{")
+				if log := l.okW(nil, "log"); !strings.Contains(log, "observation is off: "+choice+" is not valid") {
+					t.Fatal(log)
 				}
-				l.scope(".", "alpha")
+			case "off and on":
+				// AT5: observation turned off and on again while the call is held gives no note.
+				l.choose(false)
+				l.choose(true)
 			}
 			write(t, filepath.Join(l.fakeLog, "judge-go"), "ok")
 			until(t, func() bool { return l.countLog(notes.KindCallEnd) > 0 })
@@ -434,6 +462,9 @@ func TestWatcherWithholdsAQuestionAfterLossOfProof(t *testing.T) {
 			must(t, e)
 			if len(d.Notices) != 0 || strings.Contains(l.turns(), "ready") {
 				t.Fatal("lost proof produced notice")
+			}
+			if loss == "choice" {
+				until(t, func() bool { _, e := os.Stat(l.socket); return os.IsNotExist(e) })
 			}
 		})
 	}
