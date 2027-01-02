@@ -1,4 +1,4 @@
-# recue Plan
+# recue Backlog
 
 ## Ideas To Explore
 
@@ -63,8 +63,8 @@ Highest IE number used: 17
 ### Open
 
 - IE17: Follow-ups from reading ideas from `backlog.md`.
-  - Once the release is installed, run `gavel update` here and in each other adopter.
-    Running it first makes the old service record every idea there as withdrawn.
+  - Run `gavel update` in each other adopter. v0.23.0 is installed, so the move
+    withdraws no idea there.
   - Once every adopter has `backlog.md`, stop reading `plan.md` in the working tree.
     Git history keeps reading it for commits from before the move.
   - First refresh: the live read reads the backlog file, then loads its Git history,

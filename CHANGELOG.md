@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.23.1 | Update gavel to v0.102.0 |
 | 0.23.0 | AC24: read ideas from backlog.md, with plan.md as fallback, across the rename |
 | 0.22.1 | Skip the expiry pass's store write when nothing changed |
 | 0.22.0 | AC22: keep a turn's plan across a restart; no call for a replaced turn |

@@ -58,7 +58,7 @@ sessions learned.
 recue is one session watcher: a single service that reads and keeps every interactive Claude
 Code and Codex session on the Mac, whatever its folder, and puts a cited note into a session when
 another session's work bears on a choice that session faces. It stays read-only and advisory.
-`plan.md` tracks the work.
+`backlog.md` tracks the work.
 
 ### Design
 
