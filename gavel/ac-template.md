@@ -13,7 +13,7 @@ Replace each section's instruction lines with its content.
 
 ## Summary
 
-Lead with the concrete outcome in one short paragraph.
+Lead with the concrete outcome in one short paragraph. Limit outcome claims to what In Scope delivers.
 
 ## Known Solutions
 

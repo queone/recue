@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`gavel` v0.102.0 owns the text above `## Project Rules` in `AGENTS.md`, the text above
+`gavel` v0.104.0 owns the text above `## Project Rules` in `AGENTS.md`, the text above
 `## Project Practices` in guides, and all of `build.sh` and `gavel/ac-template.md`.
 Update these only with `gavel update`. Report faults in the `gavel` repository.
 Edit local sections below those headings here.
@@ -50,8 +50,8 @@ Edit local sections below those headings here.
 - When plan approval becomes the Director's next step, end that reply with `Awaiting Implement.` Repeat the line
   only when a change needs fresh approval. If another Director action must come first, end with that request
   instead.
-- Make no implementation edit until the Director sends `Implement` as a command; it approves the plan with
-  each of your recommendations.
+- Make no implementation edit until the Director sends `Implement` or `imp` as a command; it approves the plan
+  with each of your recommendations.
 
 ## Changes
 

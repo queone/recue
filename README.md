@@ -87,7 +87,7 @@ To take recue out of both clients, run `claude mcp remove -s user recue` and `co
 ### Usage
 
 ```text
-recue v0.24.0
+recue v0.24.1
 Point interactive agent sessions to earlier goals that bear on their choices, read-only
 github.com/queone/recue
 
