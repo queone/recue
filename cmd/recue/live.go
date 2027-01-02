@@ -406,13 +406,7 @@ func (p pilot) serve() error {
 			if err := p.expireTurns(scope, lastExpiry); err != nil {
 				return err
 			}
-			if e = traced("expiry").Update(func(d *watch.LiveData) error {
-				for _, id := range dead {
-					d.End(id, time.Now())
-				}
-				d.Expire(time.Now())
-				return nil
-			}); e != nil {
+			if e = ignoreUnchanged(traced("expiry").Update(expiry(dead))); e != nil {
 				return e
 			}
 			scopeKey = key
@@ -562,6 +556,20 @@ func (p pilot) reconcile() error {
 }
 
 var errUnchanged = errors.New("unchanged")
+
+// expiry ends the dead sessions and ages out old data. It saves nothing when neither changed anything, since
+// each save rewrites the whole store.
+func expiry(dead []string) func(*watch.LiveData) error {
+	return func(d *watch.LiveData) error {
+		for _, id := range dead {
+			d.End(id, time.Now())
+		}
+		if !d.Expire(time.Now()) && len(dead) == 0 {
+			return errUnchanged
+		}
+		return nil
+	}
+}
 
 func printTrackedSessions(w io.Writer, clients map[string]watch.Client) {
 	counts := make(map[string]int)

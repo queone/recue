@@ -84,8 +84,10 @@ Highest IE number used: 15
     unseen. Accepted in v0.12.0.
   - Relative Codex paths: a file change with a relative path that arrives before its
     turn's folder is dropped. None has been seen.
-  - Store reloads: the service reloads its whole store, about 200 ms each, several
-    times a minute while a session works. Measure its share of CPU before fixing.
+  - Store writes: each write rewrites the whole 54 MB store, about 17 GB an hour in
+    active use, and each reload rereads it. The expiry pass no longer writes when
+    nothing changed, but it still loads the store each minute. The AC for writing only
+    the changed part, `gavel/ac23-write-only-the-changed-store-part.md`, is planned.
   - Tests:
     - The pause test shows only that observation resumes; it cannot inject a
       short-lived store failure.

@@ -538,3 +538,42 @@ func TestTimingLogKeepsTwoBoundedFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestExpirySavesOnlyChanges checks that the service's expiry pass rewrites the store only when it ends a
+// session or ages something out.
+func TestExpirySavesOnlyChanges(t *testing.T) {
+	t.Parallel()
+	s := watch.LiveStore{Dir: t.TempDir()}
+	if err := s.Update(func(d *watch.LiveData) error {
+		d.Clients["gone"] = watch.Client{Client: "claude"}
+		d.Misses = append(d.Misses, watch.Miss{Plan: "recent", Time: time.Now()})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := func() string {
+		b, _ := os.ReadFile(filepath.Join(s.Dir, "current"))
+		return string(b)
+	}
+	before := current()
+	if err := ignoreUnchanged(s.Update(expiry(nil))); err != nil || current() != before {
+		t.Fatalf("expiry with nothing to do saved the store: %v", err)
+	}
+	if err := ignoreUnchanged(s.Update(expiry([]string{"gone"}))); err != nil || current() == before {
+		t.Fatalf("expiry did not save an ended session: %v", err)
+	}
+	if err := s.Update(func(d *watch.LiveData) error {
+		d.Misses = append(d.Misses, watch.Miss{Plan: "old", Time: time.Now().Add(-31 * 24 * time.Hour)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before = current()
+	if err := ignoreUnchanged(s.Update(expiry(nil))); err != nil || current() == before {
+		t.Fatalf("expiry did not save an aged-out miss: %v", err)
+	}
+	d, err := s.Read()
+	if err != nil || len(d.Clients) != 0 || len(d.Misses) != 1 || d.Misses[0].Plan != "recent" {
+		t.Fatalf("wrong store after expiry: %+v %v", d, err)
+	}
+}

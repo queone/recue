@@ -4,6 +4,13 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.22.1
+
+Decisions:
+
+- Skip the minute expiry pass's store write when it ended no session and aged nothing out, since each write
+  rewrites the whole 54 MB store.
+
 ## v0.22.0
 
 Decisions:

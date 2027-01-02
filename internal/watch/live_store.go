@@ -490,9 +490,11 @@ func (s LiveStore) Update(fn func(*LiveData) error) error {
 	})
 }
 
-// Expire removes what the 30-day limit no longer keeps. Observation on or off removes nothing.
-func (d *LiveData) Expire(now time.Time) {
+// Expire removes what the 30-day limit no longer keeps, and reports whether it changed anything.
+// Observation on or off removes nothing.
+func (d *LiveData) Expire(now time.Time) (changed bool) {
 	cut := now.Add(-retention)
+	lists := len(d.TrailEntries) + len(d.Compass) + len(d.Trail) + len(d.Misses)
 	d.TrailEntries = slices.DeleteFunc(d.TrailEntries, func(e Entry) bool {
 		return (e.Kind == KindAgent || e.Kind == KindAC) && e.Time.Before(cut)
 	})
@@ -504,16 +506,22 @@ func (d *LiveData) Expire(now time.Time) {
 				d.ReplyKeys[v.Reply] = true
 			}
 			delete(d.Stops, id)
+			changed = true
 		}
 	}
 	for key, mark := range d.Suppressed {
 		if !mark.Until.IsZero() && !now.Before(mark.Until) {
 			delete(d.Suppressed, key)
+			changed = true
 		}
 	}
 	for id, n := range d.Notices {
 		if !n.Offered.IsZero() && n.TurnStatus != "sending" {
+			old, had := d.Suppressed[n.repeatKey()]
 			d.Remember(n)
+			if got := d.Suppressed[n.repeatKey()]; !had || !sameSuppression(old, got) {
+				changed = true
+			}
 		}
 		expired := n.Opened.Before(cut)
 		for _, ref := range n.Dependencies {
@@ -523,7 +531,11 @@ func (d *LiveData) Expire(now time.Time) {
 		}
 		if expired && n.Offered.IsZero() {
 			delete(d.Notices, id)
+			changed = true
 		} else if expired {
+			if n.LocalMatches != nil || n.PlanQuote+n.GoalQuote+n.Reason+n.Question+n.Effect+n.Decision+n.Source != "" {
+				changed = true
+			}
 			n.LocalMatches = nil
 			n.PlanQuote = ""
 			n.GoalQuote = ""
@@ -538,9 +550,15 @@ func (d *LiveData) Expire(now time.Time) {
 	for k, t := range d.Claims {
 		if t.Before(cut) {
 			delete(d.Claims, k)
+			changed = true
 		}
 	}
 	d.Misses = slices.DeleteFunc(d.Misses, func(m Miss) bool { return m.Time.Before(cut) })
+	return changed || len(d.TrailEntries)+len(d.Compass)+len(d.Trail)+len(d.Misses) != lists
+}
+
+func sameSuppression(a, b Suppression) bool {
+	return a.Repo == b.Repo && a.GoalRepo == b.GoalRepo && a.Until.Equal(b.Until) && a.Offered.Equal(b.Offered)
 }
 
 // Pause is outside the generation so a refused generation cannot also hide the gap.

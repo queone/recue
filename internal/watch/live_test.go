@@ -298,6 +298,40 @@ func TestLiveRetention(t *testing.T) {
 	}
 }
 
+// TestExpireReportsChange checks that Expire reports a change only when it made one, so a caller can skip
+// rewriting the whole store.
+func TestExpireReportsChange(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	old := now.Add(-retention - time.Second)
+	d := freshLive()
+	d.Compass = []Entry{{Repo: "/b", Kind: KindMessage, Text: "recent", Time: now}}
+	d.Notices["recent"] = Notice{GoalRepo: "/b", Repo: "/a", Opened: now}
+	if d.Expire(now) {
+		t.Fatal("recent data reported as changed")
+	}
+	cases := map[string]func(*LiveData){
+		"entry":     func(d *LiveData) { d.TrailEntries = append(d.TrailEntries, Entry{Kind: KindAgent, Time: old}) },
+		"version":   func(d *LiveData) { d.Trail = append(d.Trail, Version{Time: old}) },
+		"miss":      func(d *LiveData) { d.Misses = append(d.Misses, Miss{Time: old}) },
+		"stop":      func(d *LiveData) { d.Stops["s"] = LiveStop{Opened: old} },
+		"claim":     func(d *LiveData) { d.Claims["c"] = old },
+		"mark":      func(d *LiveData) { d.Suppressed["k"] = Suppression{Until: now} },
+		"unsent":    func(d *LiveData) { d.Notices["unsent"] = Notice{Opened: old} },
+		"offered":   func(d *LiveData) { d.Notices["offered"] = Notice{Opened: now, Offered: now, Wording: "o"} },
+		"aged sent": func(d *LiveData) { d.Notices["aged"] = Notice{Opened: old, Offered: old, Wording: "a", Reason: "why"} },
+	}
+	for name, add := range cases {
+		add(&d)
+		if !d.Expire(now) {
+			t.Fatalf("%s: change not reported", name)
+		}
+		if d.Expire(now) {
+			t.Fatalf("%s: second pass reported a change", name)
+		}
+	}
+}
+
 type countingEmbed struct{ count int }
 
 func (e *countingEmbed) Embed(texts []string) (embed.Info, [][][]float32, error) {
