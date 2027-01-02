@@ -89,10 +89,6 @@ Highest IE number used: 15
     unseen. Accepted in v0.12.0.
   - Relative Codex paths: a file change with a relative path that arrives before its
     turn's folder is dropped. None has been seen.
-  - Split replies: Claude can save one reply as several transcript records, and recue
-    checks each record alone for a note's header. When an agent shows the header in one
-    and the finding in another, the second becomes evidence. Read the records of one
-    reply together.
   - Store reloads: the service reloads its whole store, about 200 ms each, several
     times a minute while a session works. Measure its share of CPU before fixing.
   - Tests:

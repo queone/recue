@@ -12,6 +12,8 @@ import (
 
 // conversation pairs visible messages along transcript ancestry. The verified user
 // entries establish which Codex inputs before turn_context belong to this folder.
+// Claude can save one reply as several records with one message ID; when any of them
+// shows a note, no record of that reply is evidence or context, in whatever order they come.
 func conversation(path, client, repo, id string, scope Scope, end int64, digest string, since time.Time, users []Entry) ([]Entry, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -20,7 +22,7 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 	defer f.Close()
 	h := sha256.New()
 	reader := bufio.NewReader(io.TeeReader(io.LimitReader(f, end), h))
-	type pair struct{ user, reply string }
+	type pair struct{ user, reply, msg string } // msg is the message ID of the reply, when it has one
 	var previous pair
 	branches := map[string]pair{}
 	inputs := map[int64][]int{}
@@ -28,6 +30,9 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 		inputs[e.Time.UnixNano()] = append(inputs[e.Time.UnixNano()], i)
 	}
 	var result []Entry
+	var resultMsgs []string         // the message ID of each entry in result
+	noteMsgs := map[string]bool{}   // the message IDs of replies that show a note
+	contextMsgs := map[int]string{} // the message ID of the reply each user entry took its context from
 	var turn, cwd string
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -90,11 +95,12 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 			for _, i := range inputs[r.Timestamp.UnixNano()] {
 				if users[i].Hash == textHash(cleaned) {
 					users[i].Context = state.reply
+					contextMsgs[i] = state.msg
 					if scope.lineKey != "" && (client == "claude" || cwd != "") {
 						users[i].SourceRecord = scope.lineKey
 					}
 					state.user = cleaned
-					state.reply = ""
+					state.reply, state.msg = "", ""
 				}
 			}
 		}
@@ -107,6 +113,13 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 				}
 			}
 			reply := strings.TrimSpace(strings.Join(words, "\n"))
+			msg := ""
+			if r.Message != nil {
+				msg = r.Message.ID
+			}
+			if msg != "" && holdsNote(reply) {
+				noteMsgs[msg] = true
+			}
 			if reply != "" && !holdsNote(reply) && !r.Timestamp.Before(since) {
 				for _, e := range messageEntries(repo, id, reply, cut(state.user, MaxACBytes), r.Timestamp) {
 					e.SourceRecord = scope.lineKey
@@ -115,8 +128,9 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 					e.Turn = turn
 					e.Final = r.Message != nil && r.Message.StopReason == "end_turn" || r.Payload != nil && r.Payload.Phase == "final_answer"
 					result = append(result, e)
+					resultMsgs = append(resultMsgs, msg)
 				}
-				state.reply = cut(reply, maxContext)
+				state.reply, state.msg = cut(reply, maxContext), msg
 			}
 		}
 		previous = state
@@ -127,5 +141,16 @@ func conversation(path, client, repo, id string, scope Scope, end int64, digest 
 	if hex.EncodeToString(h.Sum(nil)) != digest {
 		return nil, errPrefixChanged
 	}
-	return result, nil
+	for i, msg := range contextMsgs {
+		if noteMsgs[msg] {
+			users[i].Context = ""
+		}
+	}
+	kept := result[:0]
+	for i, e := range result {
+		if !noteMsgs[resultMsgs[i]] {
+			kept = append(kept, e)
+		}
+	}
+	return kept, nil
 }

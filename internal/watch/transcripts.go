@@ -61,6 +61,7 @@ type record struct {
 }
 
 type claudeMessage struct {
+	ID         string          `json:"id"` // shared by the records of one reply
 	StopReason string          `json:"stop_reason"`
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`

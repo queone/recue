@@ -4,6 +4,18 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.21.0
+
+Decisions:
+
+- Read the records of one Claude reply together, by message ID, so a shown note's parts are never evidence or
+  context. Matching against sent notes could miss reworded text.
+
+Risks:
+
+- An idle session keeps a split note already in its evidence until it writes again or 30 days pass.
+- A note shown across two replies leaves the part without the header as evidence.
+
 ## v0.20.0
 
 Decisions:

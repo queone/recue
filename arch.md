@@ -395,7 +395,10 @@ that text. Codex shows nothing until the agent does.
 
 A user message or a reply that holds the header's time and name, or the `[recue private-origin]` that older notes
 opened with, is never evidence. A reply that shows a note and answers another request is left out
-whole.
+whole. Claude can save one reply as several records with one message ID; when any of them holds the header, no
+record of that reply is evidence or the next user message's context, in whatever order they come. This applies
+when recue reads the transcript again, after it grows or its start changes. A note shown across two replies,
+such as before and after a tool call, leaves the part without the header as evidence.
 
 The prompt's arrival sets the deadline: a late note cannot enter a later prompt. A note follows its
 session into any folder. The turn that a pushed note starts holds no user words, so it is

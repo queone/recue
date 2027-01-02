@@ -239,3 +239,71 @@ func TestUnsentNoteDoesNotBlock(t *testing.T) {
 		return first.TurnStatus == noteLate
 	})
 }
+
+// AT4: a note that a session shows across the records of one reply gives another session nothing to match; the
+// same records as two replies do.
+func TestSplitNoteIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		ids      [2]string
+		evidence bool
+	}{{"two replies", [2]string{"m1", "m2"}, true}, {"one reply", [2]string{"m1", "m1"}, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLive(t)
+			must(t, os.Remove(l.claudePath("root-reader", ".")))
+			for _, plan := range []string{"plan.md", "beta/plan.md"} {
+				must(t, os.Remove(filepath.Join(l.root, plan)))
+			}
+			at := time.Now().Add(-time.Hour)
+			head := reply(at.Format(time.RFC3339Nano), watch.NoteHeader(at)+"\nThe note from recue:")
+			head["message"].(rec)["id"] = tc.ids[0]
+			body := reply(at.Add(time.Second).Format(time.RFC3339Nano), "Is the manifest still required? For alpha AC7 keep manifest")
+			body["message"].(rec)["id"] = tc.ids[1]
+			l.claudeSession("shower", ".", "cli", user(at.Format(time.RFC3339Nano), "go on"), head, body)
+			l.start(conflict)
+			l.claudeTurn("r1", "alpha", "alpha", "outline the change", "For alpha AC7 omit manifest?")
+			until(t, func() bool { return strings.Contains(l.turns(), "end-1 ") && !strings.Contains(l.turns(), "pending") })
+			calls := l.calls()
+			if tc.evidence && (len(calls) != 1 || !strings.Contains(calls[0].Input, "Is the manifest still required?")) {
+				t.Fatalf("%d calls: %s", len(calls), l.turns())
+			}
+			if !tc.evidence && (len(calls) != 0 || !strings.Contains(l.turns(), "no candidate")) {
+				t.Fatalf("%d calls: %s", len(calls), l.turns())
+			}
+		})
+	}
+}
+
+// AT2: through the running service, a reply's record that is evidence and context leaves both once a record of
+// the same reply with a note's header is appended. Each turn of r1 makes the service read the grown transcript.
+func TestLateHeaderTakesTheReplyOut(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	at := time.Now().Add(-time.Hour)
+	body := reply(at.Format(time.RFC3339Nano), "Is the manifest still required?")
+	body["message"].(rec)["id"] = "m1"
+	l.claudeSession("shower", ".", "cli", user(at.Format(time.RFC3339Nano), "go on"), body, user(at.Add(time.Second).Format(time.RFC3339Nano), "yes, keep it"))
+	l.start()
+	held := func() (evidence, context bool) {
+		d, err := l.disk.Read()
+		if err != nil {
+			return false, false
+		}
+		for _, e := range d.TrailEntries {
+			evidence = evidence || e.Session == "shower" && strings.Contains(e.Text, "manifest")
+		}
+		for _, e := range d.Compass {
+			context = context || e.Session == "shower" && strings.Contains(e.Context, "manifest")
+		}
+		return evidence, context
+	}
+	l.claudeTurn("r1", "alpha", "alpha", "outline the change", "Which colour should it be?")
+	until(t, func() bool { e, c := held(); return e && c })
+	head := reply(at.Add(2*time.Second).Format(time.RFC3339Nano), watch.NoteHeader(at)+"\nThe note from recue:")
+	head["message"].(rec)["id"] = "m1"
+	appendTo(t, l.claudePath("shower", "."), l.lines("shower", ".", "cli", head))
+	l.claudeTurn("r1", "alpha", "alpha", "and then", "Which size should it be?")
+	until(t, func() bool { e, c := held(); return !e && !c })
+}

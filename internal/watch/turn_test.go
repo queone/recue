@@ -356,3 +356,86 @@ func TestGivenGoalsLeftOut(t *testing.T) {
 		t.Fatalf("given wording: %v %v", ids(got), left)
 	}
 }
+
+// AT1, AT2, AT3: the records of one Claude reply, which share a message ID, are read together: when one shows a
+// note's header, none is evidence or context, in either order. Records of two replies stay apart.
+func TestSplitNoteReply(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute)
+	body := "Is the manifest still required?"
+	type row struct{ kind, id, parent, msg, text string }
+	read := func(rows []row, users []Entry) ([]Entry, []Entry) {
+		t.Helper()
+		var lines []string
+		for i, r := range rows {
+			stamp := at.Add(time.Duration(i) * time.Second)
+			m := map[string]any{"type": r.kind, "uuid": r.id, "parentUuid": r.parent, "cwd": root, "sessionId": "s", "timestamp": stamp, "message": map[string]string{"role": r.kind, "content": r.text, "id": r.msg}}
+			b, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, string(b))
+		}
+		data := []byte(strings.Join(lines, "\n") + "\n")
+		file := filepath.Join(root, "session.jsonl")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if users == nil {
+			for i, r := range rows {
+				if r.kind == "user" {
+					users = append(users, messageEntries(root, "s", r.text, "", at.Add(time.Duration(i)*time.Second))...)
+				}
+			}
+		}
+		hash := sha256.Sum256(data)
+		agents, err := conversation(file, "claude", root, "s", NewScope(true), int64(len(data)), hex.EncodeToString(hash[:]), time.Time{}, users)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agents, users
+	}
+	holds := func(entries []Entry, text string, context bool) bool {
+		return slices.ContainsFunc(entries, func(e Entry) bool {
+			return strings.Contains(e.Text, text) || context && strings.Contains(e.Context, text)
+		})
+	}
+	header := NoteHeader(at) + "\nThe note from recue:"
+	// AT1: the header's record first.
+	agents, users := read([]row{
+		{"user", "u1", "", "", "choose"},
+		{"assistant", "a1", "u1", "m1", header},
+		{"assistant", "a2", "a1", "m1", body},
+		{"user", "u2", "a2", "", "yes"},
+	}, nil)
+	if holds(agents, body, false) || holds(users, body, true) {
+		t.Fatalf("header first: %#v %#v", agents, users)
+	}
+	// AT2: the question's record is evidence and context until the header's record comes.
+	rows := []row{
+		{"user", "u1", "", "", "choose"},
+		{"assistant", "a2", "u1", "m1", body},
+		{"user", "u2", "a2", "", "yes"},
+	}
+	agents, users = read(rows, nil)
+	if !holds(agents, body, false) || !holds(users, body, true) {
+		t.Fatalf("before the header: %#v %#v", agents, users)
+	}
+	agents, users = read(append(rows, row{"assistant", "a1", "u2", "m1", header}), users)
+	if holds(agents, body, false) || holds(users, body, true) {
+		t.Fatalf("after the header: %#v %#v", agents, users)
+	}
+	// AT3: two replies stay apart; the question stays evidence and the header stays out.
+	agents, _ = read([]row{
+		{"user", "u1", "", "", "choose"},
+		{"assistant", "a1", "u1", "m1", header},
+		{"assistant", "a2", "a1", "m2", body},
+	}, nil)
+	if !holds(agents, body, false) || holds(agents, "recue private-origin", false) {
+		t.Fatalf("two replies: %#v", agents)
+	}
+}
