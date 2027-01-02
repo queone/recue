@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/queone/recue/internal/push/pushtest"
 	"github.com/queone/recue/internal/watch"
 )
 
@@ -149,4 +150,92 @@ For the agent: show the user the lines above once, then wait for their answer be
 	if got := noteText(at, long); !strings.Contains(got, long.GoalQuote+"\"\n") {
 		t.Fatal("the quote was cut")
 	}
+}
+
+// AT1, AT3: a session gets each goal once, with no second call; a question with no match at all still has no
+// candidate, and another session still gets the goal.
+func TestEachGoalOncePerSession(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	// The only goal is the source session's reply.
+	must(t, os.Remove(l.claudePath("root-reader", ".")))
+	for _, plan := range []string{"plan.md", "beta/plan.md"} {
+		must(t, os.Remove(filepath.Join(l.root, plan)))
+	}
+	inboxes := map[string]*pushtest.Inbox{}
+	for _, id := range []string{"r1", "r2"} {
+		inboxes[id] = pushtest.NewInbox(t)
+		l.inbox(id, inboxes[id].Socket)
+	}
+	l.start(conflict)
+	count := func(status string) int { return strings.Count(l.turns(), " "+status) }
+	// r1's replies name no AC, so they do not crowd the source out of r2's exact matches.
+	l.claudeTurn("r1", "alpha", "alpha", "outline the change", "Which colour should it be?")
+	until(t, func() bool { return count("no candidate") == 1 })
+	at := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
+	l.claudeSession("source", ".", "cli", user(at, "remember this"), reply(at, "For alpha AC7 keep manifest"))
+	l.claudeTurn("r1", "alpha", "alpha", "now the export", "Shall I omit manifest now?")
+	until(t, func() bool { return count("delivered") == 1 })
+	l.claudeTurn("r1", "alpha", "alpha", "and the docs", "Shall I omit manifest from the docs too?")
+	until(t, func() bool { return strings.Contains(l.turns(), "end-3 ") && !strings.Contains(l.turns(), "pending") })
+	if n := len(l.calls()); n != 1 || count("already given") != 1 {
+		t.Fatalf("%d calls after a given goal: %s", n, l.turns())
+	}
+	l.claudeTurn("r2", "alpha", "alpha", "outline the change", "For alpha AC7 omit manifest?")
+	until(t, func() bool { d, e := l.disk.Read(); return e == nil && d.Counts["delivered"] == 2 })
+	if n := len(l.calls()); n != 2 || !strings.Contains(l.lastInput(), "For alpha AC7 keep manifest") {
+		t.Fatalf("%d calls; the goal given to r1 must reach r2's:\n%s", n, l.lastInput())
+	}
+	if len(inboxes["r1"].Got()) != 1 || !strings.Contains(inboxNote(t, inboxes["r2"]), "keep manifest") {
+		t.Fatalf("r1 got %d notes; r2's note must cite the goal", len(inboxes["r1"].Got()))
+	}
+}
+
+// AT5: a finding for the goal saved during the turn's search closes its claim, with no call.
+func TestGoalGivenDuringTheSearch(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	l.rootSession()
+	must(t, os.Remove(l.claudePath("root-reader", ".")))
+	l.start(conflict, "RECUE_FAKE_GIVE_ON_QUERY=r1")
+	l.claudeTurn("r1", "alpha", "alpha", "GIVE-NOW outline the change", "For alpha AC7 omit manifest?")
+	until(t, func() bool { return strings.Contains(l.turns(), " claim closed") })
+	if n := len(l.calls()); n != 0 {
+		t.Fatalf("%d calls", n)
+	}
+}
+
+// AT2: a note that was never sent does not stop the session's next turn from getting a call and a note.
+func TestUnsentNoteDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	must(t, os.Remove(l.claudePath("root-reader", ".")))
+	for _, plan := range []string{"plan.md", "beta/plan.md"} {
+		must(t, os.Remove(filepath.Join(l.root, plan)))
+	}
+	at := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
+	l.claudeSession("source", ".", "cli", user(at, "remember this"), reply(at, "For alpha AC7 keep manifest"))
+	// r3 has no inbox, so its note waits until the next turn makes it late.
+	l.start(conflict)
+	l.claudeTurn("r3", "alpha", "alpha", "now the export", "Shall I omit manifest now?")
+	until(t, func() bool { d, e := l.disk.Read(); return e == nil && len(d.Notices) == 1 })
+	l.claudeTurn("r3", "alpha", "alpha", "and the docs", "Shall I omit manifest from the docs too?")
+	until(t, func() bool { d, e := l.disk.Read(); return e == nil && len(d.Notices) == 2 })
+	if n := len(l.calls()); n != 2 {
+		t.Fatalf("%d calls", n)
+	}
+	// The first note ends late, so the session never gets both.
+	until(t, func() bool {
+		d, e := l.disk.Read()
+		if e != nil {
+			return false
+		}
+		var first watch.Notice
+		for _, n := range d.Notices {
+			if first.ID == "" || n.Opened.Before(first.Opened) {
+				first = n
+			}
+		}
+		return first.TurnStatus == noteLate
+	})
 }

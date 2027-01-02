@@ -62,6 +62,21 @@ func fakeEmbed() int {
 		n++
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
+		// RECUE_FAKE_GIVE_ON_QUERY=SESSION saves, during a turn search whose words hold GIVE-NOW, a delivered
+		// finding for SESSION that cites the goal holding "keep manifest", as a turn judged meanwhile would.
+		if sid := os.Getenv("RECUE_FAKE_GIVE_ON_QUERY"); sid != "" && strings.HasPrefix(in.Text, "User message:\n") && strings.Contains(in.Text, "GIVE-NOW") {
+			disk := watch.LiveStore{Dir: filepath.Join(os.Getenv("RECUE_STATE"), "watch", "store")}
+			if err := disk.Update(func(d *watch.LiveData) error {
+				for _, e := range d.TrailEntries {
+					if strings.Contains(e.Text, "keep manifest") {
+						d.Notices["W-given"] = watch.Notice{ID: "W-given", Session: sid, TurnStatus: "delivered", Origin: e.Goal(), Wording: e.Hash}
+					}
+				}
+				return nil
+			}); err != nil {
+				return 1
+			}
+		}
 		if os.Getenv("RECUE_FAKE_OFF_ON_QUERY") == "1" && strings.HasPrefix(in.Text, "User message:\n") {
 			if err := os.WriteFile(filepath.Join(os.Getenv("RECUE_STATE"), watch.ChoiceFile), []byte(`{"on":false}`), 0600); err != nil {
 				return 1

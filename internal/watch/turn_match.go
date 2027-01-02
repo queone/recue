@@ -91,17 +91,49 @@ func (d LiveData) CompletedTurn(sig Signal) *Entry {
 	return best
 }
 
+// givenStatuses are the statuses of a finding whose note was sent, or may have been: being sent, delivered, or
+// sent with an unknown result. A late or closed note never reached the user, and a ready one never will once the
+// session's next turn ends, since the user has typed.
+var givenStatuses = []string{"sending", "delivered", "unconfirmed"}
+
+// goalKey names a goal in its exact wording.
+func goalKey(origin, wording string) string { return origin + "\x00" + wording }
+
+// givenGoals gives the goals that a finding for session cites while its note was sent, or may have been.
+func (d LiveData) givenGoals(session string) map[string]bool {
+	given := map[string]bool{}
+	for _, n := range d.Notices {
+		if n.Session == session && n.Origin != "" && slices.Contains(givenStatuses, n.TurnStatus) {
+			given[goalKey(n.Origin, n.Wording)] = true
+		}
+	}
+	return given
+}
+
+// AnyGiven reports whether a finding for session cites the goal of any match.
+func (d LiveData) AnyGiven(session string, matches []Scored) bool {
+	given := d.givenGoals(session)
+	for _, m := range matches {
+		if given[goalKey(m.Entry.Goal(), m.Entry.Hash)] {
+			return true
+		}
+	}
+	return false
+}
+
 // TurnMatches uses the completed conversation for trail and, at a plan stop,
 // the plan for compass and effective plan-file wordings. Rank the union once.
-func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embed.Embedder) ([]Scored, error) {
+// Each goal already given to the turn's session is left out before ranking; left reports whether one was.
+func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embed.Embedder) (matches []Scored, left bool, err error) {
 	type ranked struct {
 		Scored
 		exact bool
 	}
 	var results []ranked
+	given := d.givenGoals(turn.Session)
 	tree, err := os.OpenRoot("/")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tree.Close()
 	paths := map[string]bool{}
@@ -137,6 +169,10 @@ func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embe
 			if e.Kind == KindIdea && (scope.sameRepository(e.Repo, v.Repo) || !active[ideaKey{e.Repo, e.Idea, e.Time, e.Hash}]) {
 				continue
 			}
+			if given[goalKey(e.Goal(), e.Hash)] {
+				left = true
+				continue
+			}
 			exact := false
 			if len(ids) > 0 {
 				for id := range identifiers(e.Text+" "+e.Idea, e.Repo, d.Sources, validPath) {
@@ -168,11 +204,11 @@ func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embe
 		}
 	}
 	if err := query(turn, trail); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if plan != nil {
 		if err := query(*plan, append(slices.Clone(d.Compass), ideas...)); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	slices.SortStableFunc(results, func(a, b ranked) int {
@@ -221,7 +257,7 @@ func (d LiveData) TurnMatches(turn Version, plan *Version, scope Scope, emb embe
 			break
 		}
 	}
-	return out, nil
+	return out, left, nil
 }
 
 func acEntries(versions []Version, since time.Time) []Entry {

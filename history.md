@@ -4,6 +4,20 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.20.0
+
+Decisions:
+
+- Give each goal, in its exact wording, to a session at most once, and spend no call on it. Another session
+  can still get it.
+- Count a goal as given only while its note is sending, delivered or unconfirmed. A ready note ends late once
+  the user types.
+
+Risks:
+
+- Two turns judged while the first note waits can each cost a call.
+- A call that gives no finding cites no goal, so a later turn can spend a call on the same evidence.
+
 ## v0.19.0
 
 Decisions:

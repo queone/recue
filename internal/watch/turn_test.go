@@ -144,7 +144,7 @@ func TestTurnSearch(t *testing.T) {
 	scope := NewScope(true)
 	d := LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, TrailEntries: []Entry{wrong, semantic, future, own, shared, exact, old, idea}, Compass: []Entry{direction}}
 	turn := Version{Repo: b, Session: "current", Time: now, Text: "a AC7 and a/docs/guide.md. " + strings.Repeat("Separate work. ", 200)}
-	got, err := d.TurnMatches(turn, nil, scope, new(countingEmbed))
+	got, _, err := d.TurnMatches(turn, nil, scope, new(countingEmbed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestTurnSearch(t *testing.T) {
 		}
 	}
 	d.TrailEntries = []Entry{old, idea, semantic}
-	got, err = d.TurnMatches(turn, &turn, scope, new(countingEmbed))
+	got, _, err = d.TurnMatches(turn, &turn, scope, new(countingEmbed))
 	for _, want := range []string{direction.ID, idea.ID, semantic.ID} {
 		if err != nil || !slices.ContainsFunc(got, func(s Scored) bool { return s.Entry.ID == want }) {
 			t.Fatalf("missing %s: %v", want, err)
@@ -225,7 +225,7 @@ func TestExactMatchSlotsAndPaths(t *testing.T) {
 	for _, sid := range []string{"semantic1", "semantic2", "semantic3"} {
 		add(b, sid, "keep preview", []float32{1, 0}, -1)
 	}
-	got, err := d.TurnMatches(Version{Session: "current", Repo: a, Time: before, Text: "AC7 docs/setup docs/spec.md yes/no"}, nil, scope, new(countingEmbed))
+	got, _, err := d.TurnMatches(Version{Session: "current", Repo: a, Time: before, Text: "AC7 docs/setup docs/spec.md yes/no"}, nil, scope, new(countingEmbed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,5 +284,75 @@ func TestNoteIsNoEvidence(t *testing.T) {
 		if agents, err := conversation(file, "claude", root, "s", scope, int64(len(b)), hex.EncodeToString(hash[:]), time.Time{}, nil); err != nil || len(agents) != kept {
 			t.Errorf("reply %q: %d entries, want %d, %v", text, len(agents), kept, err)
 		}
+	}
+}
+
+// AT2, AT4, AT6: the search leaves out each goal given to the turn's session, by its origin and wording.
+func TestGivenGoalsLeftOut(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	a, b := "/work/a", "/work/b"
+	scope := NewScope(true)
+	turn := Version{Repo: a, Session: "current", Time: now, Text: "which way now"}
+	agent := func(sid string, x float32) Entry {
+		return Entry{Kind: KindAgent, ID: sid, Session: sid, Repo: b, Text: "words of " + sid, Hash: "h-" + sid, Time: now.Add(-time.Minute), Vecs: [][]float32{{x, 1 - x}}}
+	}
+	give := func(d *LiveData, session, status string, e Entry) {
+		d.Notices["W-"+session+e.ID+status] = Notice{ID: "W-" + e.ID, Session: session, AC: "/work/a/gavel/ac1-x.md", TurnStatus: status, Origin: e.Goal(), Wording: e.Hash}
+	}
+	ids := func(got []Scored) []string {
+		var out []string
+		for _, s := range got {
+			out = append(out, s.Entry.ID)
+		}
+		return out
+	}
+	// AT4: the best of six goals was given, so the sixth takes its place.
+	d := LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, Notices: map[string]Notice{}}
+	for i, sid := range []string{"s1", "s2", "s3", "s4", "s5", "s6"} {
+		d.TrailEntries = append(d.TrailEntries, agent(sid, 1-float32(i)*0.1))
+	}
+	give(&d, "current", "delivered", d.TrailEntries[0])
+	got, left, err := d.TurnMatches(turn, nil, scope, new(countingEmbed))
+	if err != nil || !left || !slices.Equal(ids(got), []string{"s2", "s3", "s4", "s5", "s6"}) {
+		t.Fatalf("backfill: %v %v %v", ids(got), left, err)
+	}
+	if input := string(JudgeInput(turn, got)); !strings.Contains(input, "words of s6") || strings.Contains(input, "words of s1") {
+		t.Fatalf("judge input:\n%s", input)
+	}
+	// Given to another session only, the goal stays in.
+	d.Notices = map[string]Notice{}
+	give(&d, "other", "delivered", d.TrailEntries[0])
+	if got, left, _ := d.TurnMatches(turn, nil, scope, new(countingEmbed)); left || ids(got)[0] != "s1" {
+		t.Fatalf("other session: %v %v", ids(got), left)
+	}
+	// AT2: a note that was sent, or may have been, blocks the goal; a ready, late or closed one does not.
+	one := agent("s1", 1)
+	for status, blocks := range map[string]bool{"ready": false, "sending": true, "delivered": true, "unconfirmed": true, "late": false, "closed": false} {
+		d := LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, TrailEntries: []Entry{one}, Notices: map[string]Notice{}}
+		give(&d, "current", status, one)
+		got, left, err := d.TurnMatches(turn, nil, scope, new(countingEmbed))
+		if err != nil || left != blocks || (len(got) == 0) != blocks {
+			t.Errorf("%s: %v %v %v", status, ids(got), left, err)
+		}
+	}
+	// AT6: the same wording stays out for a turn with another plan; a changed wording of an idea comes back.
+	d = LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, TrailEntries: []Entry{one}, Notices: map[string]Notice{}}
+	give(&d, "current", "delivered", one)
+	plan := Version{AC: "/work/a/gavel/ac2-y.md", Repo: a, Session: "current", Time: now, Text: "another plan"}
+	if got, left, _ := d.TurnMatches(turn, &plan, scope, new(countingEmbed)); !left || len(got) != 0 {
+		t.Fatalf("another plan: %v %v", ids(got), left)
+	}
+	idea := Entry{Kind: KindIdea, ID: "idea-old", Repo: b, Idea: "IE1", Text: "- IE1: keep it", Hash: "old", Time: now.Add(-time.Hour), Vecs: [][]float32{{1, 0}}}
+	changed := idea
+	changed.ID, changed.Text, changed.Hash, changed.Time = "idea-new", "- IE1: keep it all", "new", now.Add(-time.Minute)
+	d = LiveData{Info: embed.Info{Model: "test"}, Sources: []string{a, b}, TrailEntries: []Entry{idea, changed}, Notices: map[string]Notice{}}
+	give(&d, "current", "delivered", idea)
+	if got, _, _ := d.TurnMatches(turn, nil, scope, new(countingEmbed)); !slices.Equal(ids(got), []string{"idea-new"}) {
+		t.Fatalf("changed wording: %v", ids(got))
+	}
+	give(&d, "current", "delivered", changed)
+	if got, left, _ := d.TurnMatches(turn, nil, scope, new(countingEmbed)); !left || len(got) != 0 {
+		t.Fatalf("given wording: %v %v", ids(got), left)
 	}
 }

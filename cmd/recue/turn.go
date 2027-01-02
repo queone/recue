@@ -24,9 +24,12 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 		return r.finishTurn(sig, "no question")
 	}
 	turn := watch.Version{AC: "completed turn", Repo: repo, Writer: sig.Writer, Session: sig.Hook.ID, Time: reply.Time, Text: "User message:\n" + reply.Context + "\nAgent reply:\n" + reply.Full}
-	matches, err := idx.TurnMatches(turn, plan, scope, emb)
+	matches, left, err := idx.TurnMatches(turn, plan, scope, emb)
 	if err != nil {
 		return err
+	}
+	if len(matches) == 0 && left {
+		return r.finishTurn(sig, "already given")
 	}
 	if len(matches) == 0 {
 		return r.finishTurn(sig, "no candidate")
@@ -53,9 +56,10 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 		allowed, err := r.scope()
 		return err == nil && allowed.On && r.choiceStamp() == choice && allowedSources(allowed, sources) && r.disk.Paused() == "" && d.Incomplete == "" && d.GoalsCurrent(refs, allowed) && (plan == nil || watch.StillCurrent(*plan))
 	}
+	// The claim also closes when a match's goal was given to this session since the search.
 	claim := func() error {
 		return r.disk.Update(func(d *watch.LiveData) error {
-			if !valid(d) {
+			if !valid(d) || d.AnyGiven(sig.Hook.ID, matches) {
 				return errClosed
 			}
 			if _, ok := d.Claims[id]; ok {

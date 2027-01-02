@@ -75,9 +75,6 @@ Highest IE number used: 15
     the user approves the plan, without the user asking for a review or relaying it.
 
 - IE14: Close the follower's open gaps.
-  - Repeat judging: the live turn path has no already-offered check, so a later turn
-    can spend another judge call on the same evidence, up to the daily cap, and push a
-    repeat note.
   - Bad lines: one invalid, complete line pins that transcript's saved place before
     it, and the shared catch-up can then fail and pause the store for every session.
     None has been seen.

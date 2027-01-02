@@ -324,6 +324,11 @@ interactive session while observation is on.
 The shared daily cap
 is 30 calls. One decision gets at most one call under the common
 call ledger and budget. A note needs exact quotes from the decision and its source.
+A session gets each goal, in its exact wording, at most once. The search leaves out each goal that a finding
+for the session cites while its note is sending, delivered or unconfirmed, so a fresh goal takes its place. A
+late or closed note never reached the user, and a ready one never will once the session's next turn ends, so
+their goals can be given again. A turn with no match left for that reason ends `already given`, with no call,
+and the claim just before the call checks again. Another session can still get the goal.
 
 The service finds each session itself, keyed by its session ID. It follows each Claude
 transcript whose header shows the `cli` entrypoint and no sidechain, and each Codex rollout

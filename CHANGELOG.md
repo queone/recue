@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.20.0 | AC20: give each goal to a session at most once, with no repeat judge call |
 | 0.19.1 | Update gavel to v0.99.0 |
 | 0.19.0 | AC19: observation is on or off for every session; drop old-version code |
 | 0.18.0 | AC18: start the service from each session and remove recue's hooks |
