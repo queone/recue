@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.19.1 | Update gavel to v0.99.0 |
 | 0.19.0 | AC19: observation is on or off for every session; drop old-version code |
 | 0.18.0 | AC18: start the service from each session and remove recue's hooks |
 | 0.17.0 | AC17: shorten notes and show them in Claude Code as messages from recue |
