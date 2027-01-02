@@ -56,10 +56,18 @@ func (r *runner) judgeTurn(sig watch.Signal, plan *watch.Version, idx watch.Live
 		allowed, err := r.scope()
 		return err == nil && allowed.On && r.choiceStamp() == choice && allowedSources(allowed, sources) && r.disk.Paused() == "" && d.Incomplete == "" && d.GoalsCurrent(refs, allowed) && (plan == nil || watch.StillCurrent(*plan))
 	}
-	// The claim also closes when a match's goal was given to this session since the search.
+	// The claim also closes when a match's goal was given to this session since the search, or when a newer turn
+	// end replaced this turn's receipt, since its note could only be late.
 	claim := func() error {
 		return r.disk.Update(func(d *watch.LiveData) error {
 			if !valid(d) || d.AnyGiven(sig.Hook.ID, matches) {
+				return errClosed
+			}
+			rec, err := readReceipt(r.receiptPath(sig.Client, sig.Hook.ID))
+			if err != nil {
+				return err
+			}
+			if rec.Key != turnKey(sig) || rec.Status != "pending" {
 				return errClosed
 			}
 			if _, ok := d.Claims[id]; ok {

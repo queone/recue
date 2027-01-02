@@ -4,6 +4,18 @@ One section per release that made a decision or accepted a risk, newest first, w
 What a release changed is in `CHANGELOG.md` and git, and settled design is in `arch.md`. Search this file
 before you ask to reopen a decision.
 
+## v0.22.0
+
+Decisions:
+
+- Keep a session record's pending plan write across a restart, unless it has an open stop, so the turn is
+  judged with its plan. Rewinding would replay events.
+- Give a turn that a newer turn replaced before its claim no call, since its note could only be late.
+
+Risks:
+
+- A newer turn end recorded after the older turn's claim still finds that call made, and its finding ends late.
+
 ## v0.21.0
 
 Decisions:

@@ -78,11 +78,6 @@ Highest IE number used: 15
   - Bad lines: one invalid, complete line pins that transcript's saved place before
     it, and the shared catch-up can then fail and pause the store for every session.
     None has been seen.
-  - Restart: startup ends every tracked session but keeps its saved place, so a plan
-    write read before a restart has no pending turn when its turn end arrives, and
-    that turn is not judged.
-  - Replaced receipt: a later turn end replaces an earlier turn's unjudged receipt,
-    so that turn is never judged. Its note would be late anyway.
   - Failed event: the saved place moves past it, and the store pauses until the next
     prompt recovers from the transcripts. Accepted in v0.12.0.
   - Rewrites: a same-length rewrite between a transcript's header and its tail goes

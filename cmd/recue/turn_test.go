@@ -307,3 +307,35 @@ func TestLateHeaderTakesTheReplyOut(t *testing.T) {
 	l.claudeTurn("r1", "alpha", "alpha", "and then", "Which size should it be?")
 	until(t, func() bool { e, c := held(); return !e && !c })
 }
+
+// AT3: a turn whose receipt a newer turn end replaced before its claim makes no call; the newer turn makes one.
+func TestReplacedTurnMakesNoCall(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	l.rootSession()
+	p := l.pilot()
+	path := l.claudePath("r1", "alpha")
+	// The newer turn's lines, which the fake embedder appends during the older turn's search, are stamped after it.
+	now := time.Now().Add(3 * time.Second).Format(time.RFC3339Nano)
+	last := reply(now, "For alpha AC7 omit manifest now?")
+	last["message"].(rec)["stop_reason"] = "end_turn"
+	recs := []rec{user(now, "outline it again"), last, {"type": "system", "subtype": "turn_duration", "uuid": "end-newer", "timestamp": now}}
+	for _, r := range recs {
+		r["isSidechain"] = false
+	}
+	lines := filepath.Join(l.base, "newer.jsonl")
+	write(t, lines, l.lines("r1", "alpha", "cli", recs...))
+	l.start(conflict, "RECUE_FAKE_REPLACE="+path+"|"+lines+"|"+p.receiptPath("claude", "r1"))
+	l.claudeTurn("r1", "alpha", "alpha", "REPLACE-NOW outline the change", "For alpha AC7 omit manifest?")
+	until(t, func() bool { return strings.Contains(l.turns(), "end-newer ready") })
+	if _, err := os.Stat(filepath.Join(l.fakeLog, "replace-timeout")); err == nil {
+		t.Fatal("the newer turn end was not recorded during the older turn's search")
+	}
+	// The older turn's work may still be running; no call of its own may come.
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		calls := l.calls()
+		if len(calls) != 1 || !strings.Contains(calls[0].Input, "outline it again") || strings.Contains(calls[0].Input, "REPLACE-NOW") {
+			t.Fatalf("%d calls; the only one must be the newer turn's", len(calls))
+		}
+	}
+}

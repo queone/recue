@@ -62,6 +62,33 @@ func fakeEmbed() int {
 		n++
 		var in struct{ Text string }
 		json.Unmarshal(sc.Bytes(), &in)
+		// RECUE_FAKE_REPLACE=TRANSCRIPT|LINES|RECEIPT appends the file LINES to TRANSCRIPT during a turn search whose
+		// words hold REPLACE-NOW, then waits until RECEIPT names another turn, as a newer turn end recorded meanwhile.
+		if spec := strings.Split(os.Getenv("RECUE_FAKE_REPLACE"), "|"); len(spec) == 3 && strings.HasPrefix(in.Text, "User message:\n") && strings.Contains(in.Text, "REPLACE-NOW") {
+			key := func() string {
+				var r struct{ Key string }
+				b, _ := os.ReadFile(spec[2])
+				json.Unmarshal(b, &r)
+				return r.Key
+			}
+			if lines, err := os.ReadFile(spec[1]); err == nil {
+				before := key()
+				os.Remove(spec[1])
+				f, err := os.OpenFile(spec[0], os.O_APPEND|os.O_WRONLY, 0o600)
+				if err != nil {
+					return 1
+				}
+				f.Write(lines)
+				f.Close()
+				end := time.Now().Add(8 * time.Second)
+				for time.Now().Before(end) && key() == before {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if key() == before {
+					os.WriteFile(filepath.Join(os.Getenv("RECUE_FAKE_LOG"), "replace-timeout"), nil, 0o600)
+				}
+			}
+		}
 		// RECUE_FAKE_GIVE_ON_QUERY=SESSION saves, during a turn search whose words hold GIVE-NOW, a delivered
 		// finding for SESSION that cites the goal holding "keep manifest", as a turn judged meanwhile would.
 		if sid := os.Getenv("RECUE_FAKE_GIVE_ON_QUERY"); sid != "" && strings.HasPrefix(in.Text, "User message:\n") && strings.Contains(in.Text, "GIVE-NOW") {

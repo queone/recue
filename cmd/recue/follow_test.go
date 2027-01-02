@@ -404,11 +404,8 @@ func TestFollowOldStoreAndLog(t *testing.T) {
 		return nil
 	}))
 	l.start()
-	d, err := l.disk.Read()
-	must(t, err)
-	if _, ok := d.Clients["hooked"]; ok {
-		t.Fatal("a hook-made session record survived")
-	}
+	// The record has no open stop, so it lasts until the first scan finds its session not running.
+	until(t, func() bool { d, err := l.disk.Read(); _, ok := d.Clients["hooked"]; return err == nil && !ok })
 	l.send("a", "one", "UserPromptSubmit", "")
 	until(t, func() bool { d, _ := l.disk.Read(); return d.Clients["a"].Source != "" && len(d.Follow) > 0 })
 	log := l.okW(nil, "log")
@@ -419,4 +416,99 @@ func TestFollowOldStoreAndLog(t *testing.T) {
 	if log = l.okW(nil, "log"); !strings.Contains(log, "running sessions: 0\n") {
 		t.Fatal(log)
 	}
+}
+
+// planIn gives the plan's text in a judge input, between its heading and the first goal.
+func planIn(input string) string {
+	_, rest, ok := strings.Cut(input, "\nPlan:\n")
+	if !ok {
+		return ""
+	}
+	plan, _, _ := strings.Cut(rest, "\n[G1]")
+	return strings.TrimSpace(plan)
+}
+
+// AT1: a plan write read before a restart stays pending, so the turn that ends after it is judged with its plan,
+// for Claude and for Codex.
+func TestRestartKeepsThePendingPlan(t *testing.T) {
+	t.Parallel()
+	t.Run("claude", func(t *testing.T) {
+		t.Parallel()
+		l := newLive(t)
+		l.rootSession()
+		l.claudeRunning("r1")
+		l.start(conflict)
+		ac := filepath.Join(l.root, "alpha", "gavel", "ac1-x.md")
+		write(t, ac, "@ac omit manifest entirely\n")
+		now := func() string { return time.Now().Format(time.RFC3339Nano) }
+		path := l.claudePath("r1", "alpha")
+		add := func(recs ...rec) {
+			for _, r := range recs {
+				r["sessionId"], r["cwd"], r["entrypoint"], r["isSidechain"] = "r1", filepath.Join(l.root, "alpha"), "cli", false
+			}
+			if _, err := os.Stat(path); err != nil {
+				write(t, path, "")
+			}
+			appendTo(t, path, l.lines("r1", "alpha", "cli", recs...))
+		}
+		add(user(now(), "write the plan"), toolUse(now(), "t1", "Write", rec{"file_path": ac, "content": "@ac omit manifest entirely\n"}), toolResult(now(), "t1", false))
+		until(t, func() bool { d, e := l.disk.Read(); return e == nil && d.Clients["r1"].Pending == ac })
+		l.crash()
+		l.start(conflict)
+		last := reply(now(), "Awaiting Implement.")
+		last["message"].(rec)["stop_reason"] = "end_turn"
+		add(last, rec{"type": "system", "subtype": "turn_duration", "uuid": "end-plan", "timestamp": now()})
+		until(t, func() bool {
+			return strings.Contains(l.turns(), "end-plan ") && !strings.Contains(l.turns(), "pending")
+		})
+		time.Sleep(500 * time.Millisecond)
+		if calls := l.calls(); len(calls) != 1 || planIn(calls[0].Input) != "@ac omit manifest entirely" {
+			t.Fatalf("%d calls; the plan must reach the one call whole: %v", len(calls), calls)
+		}
+	})
+	t.Run("codex", func(t *testing.T) {
+		t.Parallel()
+		l := newLive(t)
+		l.rootSession()
+		l.start(conflict)
+		l.send("a", "c1", "UserPromptSubmit", "")
+		l.send("a", "c1", "PostToolUse", "@ac codex plan")
+		until(t, func() bool { d, e := l.disk.Read(); return e == nil && d.Clients["a"].Pending != "" })
+		l.crash()
+		l.start(conflict)
+		l.send("a", "c1", "Stop", "")
+		until(t, func() bool {
+			return strings.Contains(l.turns(), "session a ") && !strings.Contains(l.turns(), "pending")
+		})
+		time.Sleep(500 * time.Millisecond)
+		if calls := l.calls(); len(calls) != 1 || planIn(calls[0].Input) != "@ac codex plan" {
+			t.Fatalf("%d calls; the plan must reach the one call whole: %v", len(calls), calls)
+		}
+	})
+}
+
+// AT2: at a restart, a session record with an open stop ends; a kept record whose session no longer runs ends at
+// the first scan, with its notices closed.
+func TestRestartEndsOpenStopsAndGoneSessions(t *testing.T) {
+	t.Parallel()
+	l := newLive(t)
+	opened := time.Now().Add(-time.Minute)
+	must(t, l.disk.Update(func(d *watch.LiveData) error {
+		d.Clients["open"] = watch.Client{Client: "claude", Repo: l.root, Transcript: "open.jsonl", Pending: "/x/gavel/ac1-x.md", Opened: opened}
+		d.Stops[watch.StopID("open", opened)] = watch.LiveStop{Session: "open", Opened: opened}
+		d.Clients["gone"] = watch.Client{Client: "claude", Repo: l.root, Transcript: "gone.jsonl", Pending: "/x/gavel/ac2-y.md"}
+		d.Notices["W-gone"] = watch.Notice{ID: "W-gone", Session: "gone", TurnStatus: "delivered", Opened: opened, Offered: opened}
+		return nil
+	}))
+	l.start()
+	d, err := l.disk.Read()
+	must(t, err)
+	if _, ok := d.Clients["open"]; ok || d.Stops[watch.StopID("open", opened)].Closed.IsZero() {
+		t.Fatalf("the open stop survived the restart: %+v", d.Clients["open"])
+	}
+	until(t, func() bool {
+		d, err := l.disk.Read()
+		_, ok := d.Clients["gone"]
+		return err == nil && !ok && !d.Notices["W-gone"].Closed.IsZero()
+	})
 }

@@ -277,8 +277,8 @@ func (p pilot) serve() error {
 		}
 		return d
 	}
-	// A previous process's open stops cannot be used to publish a result. Its session records end here; the
-	// follower makes each again from its transcript.
+	// A previous process's open stops cannot be used to publish a result, so a session record with one ends here.
+	// Another keeps its pending write: the follower goes on from its saved place and cannot read that write again.
 	// A send that was still running then has no known result.
 	found := map[string]string{}
 	if e = traced("startup").Update(func(d *watch.LiveData) error {
@@ -288,8 +288,10 @@ func (p pilot) serve() error {
 			}
 			found[id] = d.Notices[id].TurnStatus
 		}
-		for id := range d.Clients {
-			d.End(id, time.Now())
+		for id, c := range d.Clients {
+			if !c.Opened.IsZero() {
+				d.End(id, time.Now())
+			}
 		}
 		return nil
 	}); e != nil {

@@ -3,6 +3,7 @@
 | Version | Summary |
 |---------|---------|
 | Unreleased | |
+| 0.22.0 | AC22: keep a turn's plan across a restart; no call for a replaced turn |
 | 0.21.0 | AC21: keep a shown note out of the evidence when Claude splits its reply |
 | 0.20.0 | AC20: give each goal to a session at most once, with no repeat judge call |
 | 0.19.1 | Update gavel to v0.99.0 |

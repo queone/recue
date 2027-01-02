@@ -351,7 +351,10 @@ observation; the next prompt recovers from the transcripts. A turn that ended be
 gets no judge call. A turn end is recorded, with its event, in its session's receipt before
 it is judged, so a restart judges a recorded turn once. A call whose start is in the ledger
 is never made again. A session record ends when its client no longer reports it running and
-no judgement is in flight.
+no judgement is in flight. At startup, a record with an open stop ends, since a previous process's stop cannot
+publish a result; any other record keeps its pending plan write, since the service goes on from its saved place
+and cannot read that write again. The claim before a call closes when a newer turn end has replaced the turn's
+receipt, since its note could only be late; one recorded after the claim finds the call made.
 
 `recue mcp` is the program that each client runs with every session. It answers as an MCP server that offers
 nothing, holds one connection to the service, and ends when the client closes its input. With no service to connect
